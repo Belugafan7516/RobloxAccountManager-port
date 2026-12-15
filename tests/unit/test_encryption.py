@@ -53,26 +53,40 @@ class HardwareEncryptionCompatibilityTests(unittest.TestCase):
         self.assertEqual(reader.decrypt_data(package), self.payload)
         self.assertEqual(reader.decryption_key_source, "legacy")
 
-    def test_stable_multi_processor_format_is_unchanged(self):
-        outputs = {
-            "(Get-CimInstance Win32_ComputerSystemProduct).UUID": b"UUID\r\n",
-            "(Get-CimInstance Win32_Processor).ProcessorId": b"CPU1\r\nCPU2\r\n",
-            "(Get-CimInstance Win32_BaseBoard).SerialNumber": b"BOARD\r\n",
-        }
-        with patch("classes.encryption.platform.system", return_value="Windows"), patch(
-            "classes.encryption._read_wmi_identifiers", return_value=None,
+    def test_stable_id_is_derived_from_the_hardware_id(self):
+        with patch("classes.encryption.get_hardware_id", return_value="HW-UUID-1"):
+            machine_id = HardwareEncryption.__new__(HardwareEncryption)._get_machine_id()
+        self.assertEqual(
+            machine_id, hashlib.sha256(b"ram-hardware-v2:HW-UUID-1").hexdigest()
+        )
+
+    def test_stable_id_falls_back_to_host_and_user_without_a_hardware_id(self):
+        with patch("classes.encryption.get_hardware_id", return_value=None), patch(
+            "classes.encryption.platform.node", return_value="test-host"
+        ), patch("classes.encryption.os.getuid", return_value=1000, create=True):
+            reader = HardwareEncryption.__new__(HardwareEncryption)
+            stable = reader._get_machine_id()
+            v264 = reader._get_v264_machine_id()
+        self.assertEqual(stable, hashlib.sha256(b"test-host-1000").hexdigest())
+        self.assertEqual(stable, v264)
+
+    def test_vault_written_with_the_old_host_and_user_key_still_opens(self):
+        with patch("classes.encryption.platform.node", return_value="test-host"), patch(
+            "classes.encryption.os.getuid", return_value=1000, create=True
         ):
-            with patch(
-                "classes.encryption.subprocess.check_output",
-                side_effect=lambda args, **kwargs: outputs[args[-1]],
-            ):
-                machine_id = HardwareEncryption.__new__(
-                    HardwareEncryption
-                )._get_machine_id()
-        expected = hashlib.sha256(
-            "UUID-CPU1\r\nCPU2-BOARD".encode()
-        ).hexdigest()
-        self.assertEqual(machine_id, expected)
+            old_id = HardwareEncryption.__new__(HardwareEncryption)._get_v264_machine_id()
+        encrypted = _hardware_encryptor(old_id).encrypt_data(self.payload)
+        encryption_mod._MACHINE_ID_CACHE.clear()
+        with patch("classes.encryption.get_hardware_id", return_value="HW-UUID-1"), patch(
+            "classes.encryption.platform.node", return_value="test-host"
+        ), patch("classes.encryption.os.getuid", return_value=1000, create=True):
+            reader = HardwareEncryption()
+            self.assertEqual(reader.decrypt_data(encrypted), self.payload)
+            self.assertEqual(reader.decryption_key_source, "v264")
+            rewritten = reader.encrypt_data(self.payload)
+            fresh = HardwareEncryption()
+            self.assertEqual(fresh.decrypt_data(rewritten), self.payload)
+            self.assertEqual(fresh.decryption_key_source, "stable")
 
 
 class PasswordEncryptionFailureTests(unittest.TestCase):

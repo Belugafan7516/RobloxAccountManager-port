@@ -9,14 +9,11 @@ import base64
 import binascii
 import hashlib
 import platform
-import subprocess
-from concurrent.futures import ThreadPoolExecutor
 from Crypto.Cipher import AES  # nosec B413
 from Crypto.Random import get_random_bytes  # nosec B413
 from Crypto.Protocol.KDF import PBKDF2  # nosec B413
 from utils.atomic_io import quarantine_corrupt
-lazy from macapi import pythoncom
-from macapi import win32com
+from utils.hardware_id import get_hardware_id
 
 _MACHINE_ID_CACHE = {}
 
@@ -50,48 +47,6 @@ def _decode_encrypted_package(encrypted_package):
             "The encrypted payload contains invalid encoded data."
         ) from exc
 
-_WMI_IDENTIFIER_QUERIES = (
-    ("Win32_ComputerSystemProduct", "UUID"),
-    ("Win32_Processor", "ProcessorId"),
-    ("Win32_BaseBoard", "SerialNumber"),
-)
-
-
-def _read_wmi_identifiers():
-    """Read the machine identifiers through WMI without starting PowerShell.
-
-    Returns None whenever the result could differ from the PowerShell lookup
-    (no WMI, an error, more than one row, or an empty value), so callers fall
-    back to the PowerShell path and the derived key stays the same.
-    """
-    if platform.system() != "Windows":
-        return None
-    try:
-        pythoncom.CoInitialize()
-    except Exception:
-        return None
-    try:
-        locator = win32com.client.Dispatch("WbemScripting.SWbemLocator")
-        service = locator.ConnectServer(".", "root\\cimv2")
-        values = []
-        for class_name, property_name in _WMI_IDENTIFIER_QUERIES:
-            rows = [
-                getattr(item, property_name)
-                for item in service.ExecQuery(
-                    f"SELECT {property_name} FROM {class_name}"
-                )
-            ]
-            if len(rows) != 1 or not isinstance(rows[0], str) or not rows[0].strip():
-                return None
-            values.append(rows[0].strip())
-        return values
-    except Exception:
-        return None
-    finally:
-        locator = service = rows = None
-        pythoncom.CoUninitialize()
-
-
 class HardwareEncryption:
     """Hardware-based encryption using machine-specific identifiers"""
     
@@ -101,101 +56,27 @@ class HardwareEncryption:
         self.decryption_key_source = "stable"
     
     def _get_machine_id(self):
-        """Generate unique machine ID from hardware identifiers"""
+        """Current vault key source: the hardware ID, or the host/user fallback."""
         cached = _MACHINE_ID_CACHE.get("stable")
         if cached:
             return cached
 
-        wmi_identifiers = _read_wmi_identifiers()
-        if wmi_identifiers is not None:
-            machine_id = hashlib.sha256("-".join(wmi_identifiers).encode()).hexdigest()
-            _MACHINE_ID_CACHE["stable"] = machine_id
-            return machine_id
-
-        identifiers = []
-
-        try:
-            if platform.system() == "Windows":
-                CREATE_NO_WINDOW = 0x08000000
-
-                def _ps(command):
-                    output = subprocess.check_output(
-                        [
-                            "powershell",
-                            "-NoProfile",
-                            "-NonInteractive",
-                            "-Command",
-                            command,
-                        ],
-                        creationflags=CREATE_NO_WINDOW,
-                        stderr=subprocess.DEVNULL,
-                        timeout=10,
-                    )
-                    return output.decode(errors="ignore").strip()
-
-                commands = (
-                    "(Get-CimInstance Win32_ComputerSystemProduct).UUID",
-                    "(Get-CimInstance Win32_Processor).ProcessorId",
-                    "(Get-CimInstance Win32_BaseBoard).SerialNumber",
-                )
-                with ThreadPoolExecutor(max_workers=len(commands)) as pool:
-                    for value in pool.map(_ps, commands):
-                        identifiers.append(value)
-            else:
-                identifiers.append(platform.node())
-                identifiers.append(str(os.getuid()) if hasattr(os, 'getuid') else "0")
-        except Exception:
-            identifiers.append(platform.node())
-            identifiers.append(platform.machine())
-
-        machine_string = "-".join(identifiers)
-        machine_id = hashlib.sha256(machine_string.encode()).hexdigest()
+        hardware_id = get_hardware_id()
+        if hardware_id:
+            machine_id = hashlib.sha256(f"ram-hardware-v2:{hardware_id}".encode()).hexdigest()
+        else:
+            machine_id = self._get_v264_machine_id()
         _MACHINE_ID_CACHE["stable"] = machine_id
         return machine_id
 
     def _get_v264_machine_id(self):
+        """Earlier key source (host name and user ID), kept so existing vaults still open."""
         cached = _MACHINE_ID_CACHE.get("v264")
         if cached:
             return cached
 
-        identifiers = []
-        try:
-            if platform.system() == "Windows":
-                CREATE_NO_WINDOW = 0x08000000
-                command = (
-                    "$computer=Get-CimInstance Win32_ComputerSystemProduct;"
-                    "$processor=Get-CimInstance Win32_Processor;"
-                    "$board=Get-CimInstance Win32_BaseBoard;"
-                    "Write-Output $computer.UUID;"
-                    "Write-Output $processor.ProcessorId;"
-                    "Write-Output $board.SerialNumber"
-                )
-                output = subprocess.check_output(
-                    [
-                        "powershell",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        command,
-                    ],
-                    creationflags=CREATE_NO_WINDOW,
-                    stderr=subprocess.DEVNULL,
-                    timeout=15,
-                )
-                identifiers.extend(
-                    line.strip()
-                    for line in output.decode(errors="ignore").splitlines()
-                    if line.strip()
-                )
-            else:
-                identifiers.append(platform.node())
-                identifiers.append(str(os.getuid()) if hasattr(os, 'getuid') else "0")
-        except Exception:
-            identifiers.append(platform.node())
-            identifiers.append(platform.machine())
-
-        machine_string = "-".join(identifiers)
-        machine_id = hashlib.sha256(machine_string.encode()).hexdigest()
+        identifiers = [platform.node(), str(os.getuid()) if hasattr(os, "getuid") else "0"]
+        machine_id = hashlib.sha256("-".join(identifiers).encode()).hexdigest()
         _MACHINE_ID_CACHE["v264"] = machine_id
         return machine_id
 
