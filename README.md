@@ -1,76 +1,75 @@
 > [!WARNING]
-> **AI-Assisted Port Notice:** Parts of the macOS and Ubuntu compatibility layer (`macapi.py` / platform shims) were developed with AI assistance. Please review the source code before use, especially around credential storage and process launching.
+> **AI-Assisted Port Notice:** Parts of the macOS and Ubuntu compatibility layer (`src/macapi.py` and the platform shims) were developed with AI assistance. Review the source before use, especially the credential storage and process launching code.
 
 <p align="center">
   <img src="assets/icon.png" width="112" height="112" alt="Evanovar RAM icon">
 </p>
 
-<h1 align="center">Evanovar RAM</h1>
+<h1 align="center">Evanovar RAM (macOS & Ubuntu port)</h1>
 
 <p align="center">
-  An open-source Roblox account manager for macOS and Ubuntu (POSIX port).<br>
-  Organize accounts, launch multiple clients, and join games from the app.
+  A native macOS (Apple Silicon) and Ubuntu port of Evanovar RAM, an open-source Roblox account manager.<br>
+  Organize accounts, manage encrypted account storage, and browse and join games from the app.
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/evanovar/RobloxAccountManager/releases/latest">Download for Windows</a></strong> ·
-  <a href="https://www.evanovarram.com/">Website</a> ·
-  <a href="https://www.evanovarram.com/documentation">Documentation</a> ·
+  <a href="https://github.com/evanovar/RobloxAccountManager">Upstream (Windows)</a> ·
+  <a href="https://www.evanovarram.com/documentation">Upstream documentation</a> ·
   <a href="https://discord.gg/SZaZU8zwZA">Discord</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/evanovar/RobloxAccountManager/releases/latest"><img src="https://img.shields.io/github/v/release/evanovar/RobloxAccountManager?label=release" alt="Latest release"></a>
-  <a href="https://github.com/evanovar/RobloxAccountManager/releases"><img src="https://img.shields.io/github/downloads/evanovar/RobloxAccountManager/total" alt="Total downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/evanovar/RobloxAccountManager" alt="GPL-3.0 license"></a>
 </p>
 
 <p align="center">
   <img src="assets/account-manager.png" width="800" alt="Evanovar RAM showing account groups, per-client memory and CPU usage, game launch controls, and recent games">
 </p>
 
+## Status
 
-## Download
+This port is a work in progress. Windows support is dropped in this fork and there is no prebuilt download; run it from source.
 
-### Windows executable
+| Area | macOS (arm64) | Ubuntu |
+| --- | --- | --- |
+| Launching the app and UI | Not yet tested on a real Mac | Not yet tested |
+| Encrypted account storage (hardware-tied key) | Implemented (`IOPlatformUUID`), unit-tested on Linux only | Implemented (`/etc/machine-id`), unit-tested |
+| Native data folder | Implemented: `~/Library/Application Support/Evanovar/RobloxAccountManager` | Implemented: `$XDG_DATA_HOME/Evanovar/RobloxAccountManager` (default `~/.local/share/...`) |
+| Launching Roblox games | Not yet implemented | Not yet implemented |
+| Multi-instance (cloned clients) | Not yet implemented | Not yet implemented |
 
-1. Open the [latest release](https://github.com/evanovar/RobloxAccountManager/releases/latest).
-2. Download `EvanovarRAM-v<version>.exe` and check the [Code signing policy](#code-signing-policy) to verify the file.
-3. Run the executable.
+Treat "Implemented" as code that exists but has not been checked on that platform. Nothing has been run on macOS yet.
 
-### Run from source
+## Run from source
+
 Requirements:
-- Python 3.15 (uv installs the required version automatically)
-- uv 0.13.0 or newer
+- Python 3.15 (uv installs it automatically)
+- [uv](https://docs.astral.sh/uv/) 0.13.0 or newer
 - Git
-```powershell
-git clone https://github.com/evanovar/RobloxAccountManager.git
-cd RobloxAccountManager
+
+macOS or Ubuntu:
+
+```bash
+git clone https://github.com/Belugafan7516/RobloxAccountManager-port.git
+cd RobloxAccountManager-port
 uv sync --locked
 uv run python src/main.py
 ```
 
+Use a dedicated profile folder with `--data-dir /path/to/folder` or the `RAM_DATA_DIR` environment variable. Otherwise the native data folder above is used.
+
 ## Development
 
-Follow the [source and build guide](https://www.evanovarram.com/documentation/source) to run Evanovar RAM locally or build the Windows executable.
+Run the test suite with:
 
-[Report a bug](https://github.com/evanovar/RobloxAccountManager/issues) · [Report a security issue privately](SECURITY.md)
+```bash
+PYTHONPATH=src:. uv run python -m unittest discover -s tests/unit
+```
 
-## Code signing policy
+The full suite is not green on macOS or Ubuntu yet: it currently reports about 38 failures and 24 errors, many from tests that import pywin32 or read Windows paths. Those tests still need to be sorted into Windows-only and portable. Run the tests on a headless machine with `QT_QPA_PLATFORM=offscreen`.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+[Report a bug](https://github.com/Belugafan7516/RobloxAccountManager-port/issues) · [Report a security issue privately](SECURITY.md)
 
+## Upstream
 
-| Role | Member |
-| --- | --- |
-| Author | [@evanovar](https://github.com/evanovar) |
-| Reviewer | [@evanovar](https://github.com/evanovar) |
-| Approver | [@evanovar](https://github.com/evanovar) |
-
-To check a download, right-click the executable and open **Properties -> Digital Signatures**. Select **SignPath Foundation** and open **Details** to confirm Windows reports a valid signature. Older releases may be unsigned.
-
-See the [Privacy Policy](https://www.evanovarram.com/privacy) for local storage, automatic connections, and third-party services.
+This fork tracks [evanovar/RobloxAccountManager](https://github.com/evanovar/RobloxAccountManager), which ships signed Windows releases. Those releases, their code signing policy and their privacy policy belong to the upstream project and don't apply to this port.
 
 ---
 
-Evanovar RAM is an independent project inspired by ic3w0lf22’s Roblox Account Manager.
+Evanovar RAM is an independent project inspired by ic3w0lf22's Roblox Account Manager. This port is licensed under GPL-3.0, like the upstream project (see [LICENSE](LICENSE)).

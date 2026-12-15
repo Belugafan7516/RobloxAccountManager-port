@@ -1,6 +1,10 @@
 import os, sys, fcntl, subprocess, ctypes
 
-def get_hardware_uuid():
+_ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+_LINUX_MACHINE_ID_PATHS = ("/etc/machine-id", "/var/lib/dbus/machine-id")
+
+
+def _macos_platform_uuid():
     try:
         out = subprocess.check_output(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], text=True)
         for line in out.splitlines():
@@ -8,7 +12,30 @@ def get_hardware_uuid():
                 return line.split("=")[1].strip().strip("\"")
     except Exception:
         pass
-    return "00000000-0000-0000-0000-000000000000"
+    return None
+
+
+def _linux_machine_id():
+    for path in _LINUX_MACHINE_ID_PATHS:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                value = handle.read().strip()
+            if value:
+                return value
+        except OSError:
+            continue
+    return None
+
+
+def get_hardware_uuid():
+    if sys.platform == "darwin":
+        value = _macos_platform_uuid()
+    elif sys.platform.startswith("linux"):
+        value = _linux_machine_id()
+    else:
+        value = None
+    return value or _ZERO_UUID
+
 
 class _DummyObj:
     def __init__(self, *a, **k): pass
