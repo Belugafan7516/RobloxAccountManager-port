@@ -42,8 +42,19 @@ DATA_DIR_OPTION = "--data-dir"
 _active_data_dir: str | None = None
 
 
+def _native_user_data_root() -> str:
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support")
+    if sys.platform.startswith("linux"):
+        xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+        if xdg and os.path.isabs(xdg):
+            return xdg
+        return os.path.expanduser("~/.local/share")
+    return os.path.expanduser("~/AppData/Local")
+
+
 def _profile_config_dir() -> str:
-    local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+    local = os.environ.get("LOCALAPPDATA") or _native_user_data_root()
     return os.path.join(local, "Evanovar", "RobloxAccountManager")
 
 
