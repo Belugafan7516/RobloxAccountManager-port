@@ -805,7 +805,7 @@ class RobloxAPI:
                     )
                 
                 latest_version = max(version_folders, key=lambda x: x.stat().st_mtime)
-                client_path = latest_version / 'RobloxPlayerBeta.exe'
+                client_path = latest_version / 'RobloxPlayer'
                 
                 if not client_path.exists():
                     return OperationResult.failure(

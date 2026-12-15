@@ -10,9 +10,9 @@ import threading
 import time
 
 import psutil
-import win32con
-import win32gui
-import win32process
+from macapi import win32con
+from macapi import win32gui
+from macapi import win32process
 
 from classes.roblox_api import RobloxAPI
 import features.presence as presence_mod

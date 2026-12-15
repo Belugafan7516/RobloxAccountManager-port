@@ -15,8 +15,8 @@ from Crypto.Cipher import AES  # nosec B413
 from Crypto.Random import get_random_bytes  # nosec B413
 from Crypto.Protocol.KDF import PBKDF2  # nosec B413
 from utils.atomic_io import quarantine_corrupt
-lazy import pythoncom
-lazy import win32com.client
+lazy from macapi import pythoncom
+from macapi import win32com
 
 _MACHINE_ID_CACHE = {}
 

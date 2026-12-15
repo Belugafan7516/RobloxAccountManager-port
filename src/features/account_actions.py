@@ -16,11 +16,11 @@ import tempfile
 import shutil
 import zipfile
 import subprocess
-import win32api
-import win32con
-import win32gui
-import win32file
-import msvcrt
+from macapi import win32api
+from macapi import win32con
+from macapi import win32gui
+from macapi import win32file
+from macapi import msvcrt
 import requests
 from ctypes import wintypes
 

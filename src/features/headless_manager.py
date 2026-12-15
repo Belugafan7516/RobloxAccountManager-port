@@ -9,8 +9,8 @@ from __future__ import annotations
 import threading
 from typing import Callable
 
-import win32con
-import win32gui
+from macapi import win32con
+from macapi import win32gui
 
 import features.presence as presence_mod
 from classes.roblox_api import RobloxAPI

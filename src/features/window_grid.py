@@ -8,9 +8,9 @@ import ctypes
 from ctypes import wintypes
 import math
 
-import win32api
-import win32con
-import win32gui
+from macapi import win32api
+from macapi import win32con
+from macapi import win32gui
 
 from classes.operation_result import OperationResult
 import features.presence as presence_mod

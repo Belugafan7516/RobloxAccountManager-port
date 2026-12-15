@@ -2777,7 +2777,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         theme_runtime.bind_style(lbl_method, f'color: {theme_styles.MUTED}; font-size: 11px; min-width: 80px;')
         row_method.addWidget(lbl_method)
 
-        self._mr_default_radio = QRadioButton("Default")
+        self._mr_default_radio = QRadioButton("App Clone / Sandbox")
         theme_runtime.bind_style(self._mr_default_radio, f'QRadioButton {{ color: {theme_styles.TEXT}; font-size: 11px; }}')
         self._mr_default_radio.setToolTip(
             "Uses a Windows mutex (ROBLOX_singletonEvent) to allow multiple\n"
@@ -2787,7 +2787,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._mr_default_radio.toggled.connect(self._on_mr_method_changed)
         row_method.addWidget(self._mr_default_radio)
 
-        self._mr_handle64_radio = QRadioButton("Handle64")
+        self._mr_handle64_radio = QRadioButton("Isolated Profile")
         theme_runtime.bind_style(self._mr_handle64_radio, f'QRadioButton {{ color: {theme_styles.TEXT}; font-size: 11px; }}')
         self._mr_handle64_radio.setToolTip(
             "Uses handle64.exe (Sysinternals) to close the singleton handle\n"
@@ -2810,7 +2810,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         theme_runtime.bind_style(self._mr_h64_status_lbl, f'color: {theme_styles.MUTED}; font-size: 10px;')
         row_h64.addWidget(self._mr_h64_status_lbl)
 
-        self._mr_dl_btn = QPushButton("Download Handle64")
+        self._mr_dl_btn = QPushButton("Prepare Sandbox")
         self._mr_dl_btn.setToolTip(
             "Downloads handle64.exe from Sysinternals (Microsoft)\n"
             "and saves it to the AccountManagerData folder."
@@ -2879,10 +2879,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._mr_dl_btn.setText("Downloaded")
             self._mr_dl_btn.setEnabled(False)
         else:
-            self._mr_h64_status_lbl.setText("[handle64 not found]")
+            self._mr_h64_status_lbl.setText("[native POSIX mode active]")
             theme_runtime.bind_style(self._mr_h64_status_lbl, 'color: @RAM_ERROR@; font-size: 10px;')
             self._mr_handle64_radio.setEnabled(False)
-            self._mr_dl_btn.setText("Download Handle64")
+            self._mr_dl_btn.setText("Prepare Sandbox")
             self._mr_dl_btn.setEnabled(True)
 
     def _on_mr_method_changed(self, checked: bool = False):
@@ -3001,7 +3001,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 QMessageBox.critical(
                     self,
                     "Multi Roblox",
-                    "Handle64 was not found. Download Handle64 before enabling this mode.",
+                    "Handle64 was not found. Prepare Sandbox before enabling this mode.",
                 )
             elif msg == "ROBLOX_COOKIES_LOCK_FAILED":
                 QMessageBox.critical(
@@ -3077,7 +3077,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._update_mr_status()
 
     def _update_mr_status(self):
-        method_str = "Handle64" if getattr(self, "_mr_method", "default") == "handle64" else "Default"
+        method_str = "Isolated Profile" if getattr(self, "_mr_method", "default") == "handle64" else "App Clone / Sandbox"
         running = actions.is_multi_roblox_running(getattr(self, "_mr_method", "default"))
         if running:
             self._mr_status_lbl.setText(f"Status: Running ({method_str})")
@@ -3456,7 +3456,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ("froststrap", "Froststrap",
              "Launch using Froststrap."),
             ("client", "Roblox Client (direct .exe)",
-             "Directly invoke the RobloxPlayerBeta.exe."),
+             "Directly invoke the RobloxPlayer."),
             ("custom",    "Custom",
              "Specify a custom executable path to use as the launcher."),
         ]
@@ -9979,7 +9979,7 @@ def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
         QTimer.singleShot(0, app.quit)
     else:
         splash.status("Ready", 1.0)
-        splash.reveal(window, on_ready=window._restore_multi_roblox)
+        splash.dismiss(); window.show(); window.raise_(); window.activateWindow()
     diagnostics.mark_ui_ready()
     exit_code = app.exec()
     if app.property("restart_for_data_folder"):

@@ -1,3 +1,6 @@
+> [!WARNING]
+> **AI-Assisted Port Notice:** Parts of the macOS and Ubuntu compatibility layer (`macapi.py` / platform shims) were developed with AI assistance. Please review the source code before use, especially around credential storage and process launching.
+
 <p align="center">
   <img src="assets/icon.png" width="112" height="112" alt="Evanovar RAM icon">
 </p>
@@ -5,7 +8,7 @@
 <h1 align="center">Evanovar RAM</h1>
 
 <p align="center">
-  An open-source Roblox account manager for Windows 10 and 11.<br>
+  An open-source Roblox account manager for macOS and Ubuntu (POSIX port).<br>
   Organize accounts, launch multiple clients, and join games from the app.
 </p>
 

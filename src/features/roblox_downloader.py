@@ -313,7 +313,7 @@ def download_roblox(
         if is_default_location:
             _clean_default_versions(versions_root, version)
 
-        executable = install_path / "RobloxPlayerBeta.exe"
+        executable = install_path / "RobloxPlayer"
         if executable.exists():
             _emit_progress(progress_callback, 100, "Already downloaded")
             return (
@@ -351,7 +351,7 @@ def download_roblox(
 
         if not executable.exists():
             raise RobloxDownloadError(
-                "Installation is incomplete. RobloxPlayerBeta.exe was not found."
+                "Installation is incomplete. RobloxPlayer was not found."
             )
 
         _emit_progress(progress_callback, 100, "Download complete")

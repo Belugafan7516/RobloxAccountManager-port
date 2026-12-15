@@ -19,7 +19,7 @@ from typing import Callable
 from urllib.parse import urlparse
 
 import requests
-import win32api
+from macapi import win32api
 
 from classes.operation_result import OperationResult
 from utils.app_paths import get_data_dir

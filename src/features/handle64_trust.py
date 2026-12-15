@@ -16,12 +16,12 @@ import threading
 import uuid
 from ctypes import wintypes
 
-import ntsecuritycon
-import pywintypes
-import win32api
-import win32con
-import win32file
-import win32security
+from macapi import ntsecuritycon
+from macapi import pywintypes
+from macapi import win32api
+from macapi import win32con
+from macapi import win32file
+from macapi import win32security
 
 TRUSTED_ORGANIZATION = "Microsoft Corporation"
 

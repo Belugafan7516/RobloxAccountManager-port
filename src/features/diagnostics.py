@@ -411,6 +411,7 @@ def report_exception(
 
 
 def show_native_error(title: str, message: str) -> None:
+    sys.__stderr__.write(f"\n=== {title} ===\n{message}\n")
     safe_title = redact(title)
     safe_message = redact(message)
     try:

@@ -13,9 +13,9 @@ import time
 from typing import Callable
 
 import psutil
-import win32api
-import win32gui
-import win32process
+from macapi import win32api
+from macapi import win32gui
+from macapi import win32process
 
 
 _TRACKER_PATTERN = re.compile(
