@@ -48,9 +48,6 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_system_check_never_raises(self):
         self.assertIsInstance(motion.system_animations_enabled(), bool)
-        broken = type("U", (), {"SystemParametersInfoW": staticmethod(lambda *a: (_ for _ in ()).throw(OSError()))})()
-        with patch.object(motion.ctypes, "windll", type("W", (), {"user32": broken})()):
-            self.assertTrue(motion.system_animations_enabled())
 
     def test_install_does_nothing_when_turned_off(self):
         app = QApplication.instance() or QApplication([])

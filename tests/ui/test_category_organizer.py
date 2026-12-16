@@ -65,7 +65,7 @@ class NavLayoutWindowTests(unittest.TestCase):
         self.assertTrue(self.send(window, QEvent.Type.MouseMove, accounts, btns["Settings"], dy=-10))
         self.assertTrue(self.send(window, QEvent.Type.MouseButtonRelease, accounts, btns["Settings"], dy=-10))
         self.app.processEvents()
-        expected = ["Auto-Rejoin", "Anti AFK", "Multi Roblox", "Headless Manager", "Accounts", "Settings", "Console"]
+        expected = ["Auto-Rejoin", "Accounts", "Settings", "Console"]
         self.assertEqual(self.nav_texts(window), expected)
         self.assertEqual(settings_store.get(category_layout.ORDER_SETTING), expected)
 
@@ -101,7 +101,7 @@ class NavLayoutWindowTests(unittest.TestCase):
         window = self.make_window()
         menu = ui.QMenu(window)
         self.assertFalse(window._add_nav_default_action(menu).isEnabled())
-        window._set_nav_layout(["Console"] + list(category_layout.DEFAULT_ORDER[:-1]), {"Anti AFK"})
+        window._set_nav_layout(["Console"] + list(category_layout.DEFAULT_ORDER[:-1]), {"Settings"})
         menu = ui.QMenu(window)
         action = window._add_nav_default_action(menu)
         self.assertEqual(action.text(), "Set to Default")
@@ -110,7 +110,7 @@ class NavLayoutWindowTests(unittest.TestCase):
         window._show_nav_panel_menu(window._nav_btns_by_label["Console"].mapToGlobal(QPoint()))
         self.app.processEvents()
         self.assertEqual(self.nav_texts(window), list(category_layout.DEFAULT_ORDER))
-        self.assertTrue(window._nav_btns_by_label["Anti AFK"].isVisible())
+        self.assertTrue(window._nav_btns_by_label["Settings"].isVisible())
         self.assertEqual(settings_store.get(category_layout.HIDDEN_SETTING), [])
 
     def test_saved_layout_orders_buttons_hides_and_leaves_a_hidden_page(self):

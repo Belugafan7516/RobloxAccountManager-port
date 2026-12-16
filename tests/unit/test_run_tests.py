@@ -11,7 +11,7 @@ from scripts import run_tests
 
 
 RUNNER = run_tests.PROJECT_ROOT / "scripts" / "run_tests.py"
-CASE = "test_machine_id.StableMachineIdTests.test_result_is_cached"
+CASE = "test_hardware_id.LinuxHardwareIdTests.test_reads_the_machine_id"
 
 
 class TestRunnerTests(unittest.TestCase):
@@ -19,7 +19,6 @@ class TestRunnerTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(RUNNER), *args],
             cwd=cwd, capture_output=True, text=True, timeout=30,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
     def test_individual_test_can_run_outside_the_project_directory(self):
@@ -27,7 +26,7 @@ class TestRunnerTests(unittest.TestCase):
             result = self.run_cli("--suite", "unit", "--test", CASE, "-v", cwd=directory)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Ran 1 test", result.stderr)
-        self.assertIn("test_result_is_cached", result.stderr)
+        self.assertIn("test_reads_the_machine_id", result.stderr)
 
     def test_list_filters_to_an_individual_test_without_running_it(self):
         result = self.run_cli("--suite", "unit", "--test", CASE, "--list")
@@ -39,13 +38,13 @@ class TestRunnerTests(unittest.TestCase):
     def test_overlapping_file_and_method_selections_do_not_duplicate_tests(self):
         result = self.run_cli(
             "--suite", "unit", "--list", "--test",
-            "tests/unit/test_machine_id.py", CASE,
+            "tests/unit/test_hardware_id.py", CASE,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         ids = [line for line in result.stdout.splitlines() if line.startswith("tests.")]
-        self.assertEqual(len(ids), 8)
+        self.assertEqual(len(ids), 7)
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertTrue(all(line.startswith("tests.unit.test_machine_id.") for line in ids))
+        self.assertTrue(all(line.startswith("tests.unit.test_hardware_id.") for line in ids))
 
     def test_unknown_selector_fails_even_when_another_selector_is_valid(self):
         result = self.run_cli("--suite", "unit", "--test", CASE, "missing_test")

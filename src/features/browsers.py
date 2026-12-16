@@ -7,9 +7,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 import shutil
+import sys
 
 from classes.operation_result import OperationResult
-import features.chromium as chromium_mod
 
 
 @dataclass(frozen=True)
@@ -40,42 +40,33 @@ SUPPORTED_BROWSERS = (
 )
 
 
+_MACOS_APPS = {
+    "chrome": ("Google Chrome.app", "Google Chrome"),
+    "firefox": ("Firefox.app", "firefox"),
+    "edge": ("Microsoft Edge.app", "Microsoft Edge"),
+    "chromium": ("Chromium.app", "Chromium"),
+}
+
+_LINUX_COMMANDS = {
+    "chrome": ("google-chrome", "google-chrome-stable", "chrome"),
+    "firefox": ("firefox",),
+    "edge": ("microsoft-edge", "microsoft-edge-stable", "msedge"),
+    "chromium": ("chromium", "chromium-browser"),
+}
+
+
 def _standard_paths(browser_type: str) -> list[str]:
-    program_files = os.environ.get("ProgramFiles", "")
-    program_files_x86 = os.environ.get("ProgramFiles(x86)", "")
-    local_appdata = os.environ.get("LOCALAPPDATA", "")
-
-    if browser_type == "chrome":
-        relative = os.path.join("Google", "Chrome", "Application", "chrome.exe")
-        candidates = [
-            os.path.join(program_files, relative),
-            os.path.join(program_files_x86, relative),
-            os.path.join(local_appdata, relative),
-        ]
-        path_names = ("chrome.exe", "chrome")
-    elif browser_type == "firefox":
-        relative = os.path.join("Mozilla Firefox", "firefox.exe")
-        candidates = [
-            os.path.join(program_files, relative),
-            os.path.join(program_files_x86, relative),
-        ]
-        path_names = ("firefox.exe", "firefox")
-    elif browser_type == "edge":
-        relative = os.path.join("Microsoft", "Edge", "Application", "msedge.exe")
-        candidates = [
-            os.path.join(program_files_x86, relative),
-            os.path.join(program_files, relative),
-            os.path.join(local_appdata, relative),
-        ]
-        path_names = ("msedge.exe", "msedge")
-    else:
-        return []
-
-    for name in path_names:
+    candidates: list[str] = []
+    if sys.platform == "darwin":
+        app = _MACOS_APPS.get(browser_type)
+        if app:
+            bundle, executable = app
+            for root in ("/Applications", os.path.expanduser("~/Applications")):
+                candidates.append(os.path.join(root, bundle, "Contents", "MacOS", executable))
+    for name in _LINUX_COMMANDS.get(browser_type, ()):
         path_candidate = shutil.which(name)
         if path_candidate:
             candidates.append(path_candidate)
-
     return list(dict.fromkeys(path for path in candidates if path))
 
 
@@ -87,13 +78,13 @@ def _missing_result(browser_type: str, checked_paths: list[str]) -> OperationRes
         f"{key}_NOT_INSTALLED" if browser_type in labels else "BROWSER_SELECTION_INVALID",
         f"{label} Not Found" if browser_type in labels else "Invalid Browser Selection",
         (
-            f"{label} could not be found. Select another browser or use the built-in "
-            "Chromium under Settings -> Misc."
+            f"{label} could not be found. Install it or select another browser "
+            "under Settings -> Misc."
             if browser_type in labels
             else "Select Chrome, Firefox, Edge, or Chromium in Browser Engine settings."
         ),
         detail=(
-            "No registry or default-browser lookup was used. Checked paths:\n"
+            "Only standard install locations and PATH were checked. Checked paths:\n"
             + "\n".join(checked_paths)
         ),
     )
@@ -104,21 +95,6 @@ def resolve_browser(browser_type: str) -> OperationResult:
     labels = dict(SUPPORTED_BROWSERS)
     if selected not in labels:
         return _missing_result(selected, [])
-
-    if selected == "chromium":
-        validation = chromium_mod.validate_chromium()
-        if not validation:
-            return validation
-        return OperationResult.success(data={
-            "browser": BrowserDescriptor(
-                key="chromium",
-                label="Chromium",
-                driver_type="chrome",
-                executable_path=validation.data.get("browser_path", ""),
-                driver_path=validation.data.get("driver_path", ""),
-                bundled=True,
-            ).as_dict(),
-        })
 
     checked_paths = _standard_paths(selected)
     for candidate in checked_paths:

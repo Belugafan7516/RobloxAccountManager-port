@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import collections
 from contextlib import contextmanager
-import ctypes
 from datetime import datetime
 import os
 import platform
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -386,7 +387,7 @@ def report_exception(
         f"Application version: {_APP_VERSION}",
         f"Mode: {'compiled' if getattr(sys, 'frozen', False) else 'source'}",
         f"Python: {platform.python_version()}",
-        f"Windows: {platform.platform()}",
+        f"System: {platform.platform()}",
         f"Executable: {redact(sys.executable)}",
         f"Thread: {threading.current_thread().name}",
         f"Startup stage: {_STARTUP_STAGE}",
@@ -410,16 +411,37 @@ def report_exception(
     return crash_path
 
 
+def _native_dialog_command(title: str, message: str) -> list[str] | None:
+    if sys.platform == "darwin":
+        script = (
+            "on run argv\n"
+            'display dialog (item 2 of argv) with title (item 1 of argv) '
+            'buttons {"OK"} default button "OK" with icon stop\n'
+            "end run"
+        )
+        return ["osascript", "-e", script, title, message]
+    if shutil.which("zenity"):
+        return ["zenity", "--error", "--no-markup", "--title", title, "--text", message]
+    if shutil.which("kdialog"):
+        return ["kdialog", "--error", message, "--title", title]
+    return None
+
+
 def show_native_error(title: str, message: str) -> None:
     sys.__stderr__.write(f"\n=== {title} ===\n{message}\n")
     safe_title = redact(title)
     safe_message = redact(message)
     try:
-        ctypes.windll.user32.MessageBoxW(
-            0,
-            safe_message,
-            safe_title,
-            0x1010,
+        command = _native_dialog_command(safe_title, safe_message)
+        if command is None:
+            raise OSError("no native dialog tool available")
+        subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=600,
+            check=False,
         )
     except Exception:
         target = _ORIGINAL_STDERR or getattr(sys, "__stderr__", None)

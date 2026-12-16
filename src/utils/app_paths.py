@@ -50,12 +50,11 @@ def _native_user_data_root() -> str:
         if xdg and os.path.isabs(xdg):
             return xdg
         return os.path.expanduser("~/.local/share")
-    return os.path.expanduser("~/AppData/Local")
+    raise OSError(f"Unsupported platform: {sys.platform}")
 
 
 def _profile_config_dir() -> str:
-    local = os.environ.get("LOCALAPPDATA") or _native_user_data_root()
-    return os.path.join(local, "Evanovar", "RobloxAccountManager")
+    return os.path.join(_native_user_data_root(), "Evanovar", "RobloxAccountManager")
 
 
 def get_default_data_dir() -> str:

@@ -16,11 +16,11 @@ from pathlib import Path
 
 from .operation_result import OperationResult, unexpected_result
 lazy from features import diagnostics
+from utils import roblox_env
 
 _PLACE_ID_RE = re.compile(r"[0-9]{1,20}")
 _JOB_ID_RE = re.compile(r"[0-9A-Za-z-]{1,64}")
 _LINK_CODE_RE = re.compile(r"[0-9A-Za-z]{1,64}")
-_MISSING_PROTOCOL_ERRORS = {1155, 0x800401F5, 0x80070483}
 
 class RobloxAPI:
     """Handles all Roblox API interactions"""
@@ -40,81 +40,6 @@ class RobloxAPI:
                     time.sleep(wait_time)
             cls._last_request_time = time.time()
     
-    @staticmethod
-    def quarantine_installers():
-        """Move RobloxPlayerInstaller.exe files to quarantine to prevent installer popups"""
-        local_appdata = os.getenv('LOCALAPPDATA')
-        if not local_appdata:
-            return
-        
-        versions_path = Path(local_appdata) / 'Roblox' / 'Versions'
-        quarantine_path = Path(local_appdata) / 'RobloxAccountManager' / 'Quarantine'
-        
-        if not versions_path.exists():
-            return
-        
-        quarantine_path.mkdir(parents=True, exist_ok=True)
-        
-        try:
-            for folder in versions_path.iterdir():
-                if folder.is_dir() and folder.name.startswith('version-'):
-                    installer = folder / 'RobloxPlayerInstaller.exe'
-                    if installer.exists():
-                        try:
-                            version_id = folder.name.split('-')[1]
-                            version_quarantine = quarantine_path / version_id
-                            version_quarantine.mkdir(exist_ok=True)
-                            
-                            dest = version_quarantine / 'RobloxPlayerInstaller.exe'
-                            if not dest.exists():
-                                shutil.move(str(installer), str(dest))
-                                print(f"[INFO] Moved installer from {folder.name}")
-                        except Exception as e:
-                            print(f"[ERROR] Failed to move installer from {folder.name}: {e}")
-        except Exception as e:
-            print(f"[ERROR] Error accessing versions folder: {e}")
-    
-    @staticmethod
-    def restore_installers():
-        """Restore RobloxPlayerInstaller.exe files from quarantine"""
-        local_appdata = os.getenv('LOCALAPPDATA')
-        if not local_appdata:
-            return
-        
-        versions_path = Path(local_appdata) / 'Roblox' / 'Versions'
-        quarantine_path = Path(local_appdata) / 'RobloxAccountManager' / 'Quarantine'
-        
-        if not quarantine_path.exists():
-            return
-        
-        try:
-            for version_folder in quarantine_path.iterdir():
-                if not version_folder.is_dir():
-                    continue
-                
-                installer_q = version_folder / 'RobloxPlayerInstaller.exe'
-                if not installer_q.exists():
-                    continue
-                
-                roblox_folder = versions_path / f'version-{version_folder.name}'
-                if not roblox_folder.exists():
-                    continue
-                
-                installer_restore = roblox_folder / 'RobloxPlayerInstaller.exe'
-                try:
-                    shutil.move(str(installer_q), str(installer_restore))
-                    print(f"[SUCCESS] Restored installer to {roblox_folder.name}")
-                except Exception as e:
-                    print(f"[ERROR] Failed to restore installer to {roblox_folder.name}: {e}")
-            
-            try:
-                shutil.rmtree(str(quarantine_path), ignore_errors=True)
-                print("[SUCCESS] Cleaned up quarantine folder")
-            except Exception:
-                pass
-        except Exception as e:
-            print(f"[ERROR] Error restoring installers: {e}")
-
     @staticmethod
     def resolve_share_url(url_or_code, cookie=None):
         if not url_or_code:
@@ -656,227 +581,147 @@ class RobloxAPI:
         return execute_launch(url)
     
     @staticmethod
+    def _launch_failure(code, title, message, detail=""):
+        return OperationResult.failure(code, title, message, detail=detail)
+
+    @staticmethod
+    def _open_link(url):
+        """Hand the roblox-player: link to the system link handler."""
+        if roblox_env.is_macos():
+            command = ["open", url]
+            missing_tool = "open"
+        elif roblox_env.is_linux():
+            command = ["xdg-open", url]
+            missing_tool = "xdg-open"
+        else:
+            return RobloxAPI._launch_failure(
+                "PLATFORM_UNSUPPORTED",
+                "Unsupported Platform",
+                "Roblox can only be launched on macOS and Linux.",
+            )
+        if shutil.which(command[0]) is None:
+            return RobloxAPI._launch_failure(
+                "LAUNCHER_NOT_FOUND",
+                "Link Opener Not Found",
+                f"The {missing_tool} command is not available on this system.",
+            )
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=30, check=False
+        )
+        if completed.returncode != 0:
+            output = (completed.stderr or completed.stdout or "").strip()
+            detail = diagnostics.redact(output.replace(url, "<launch link>"))
+            if roblox_env.is_macos():
+                hint = "Install the Roblox app from roblox.com, open it once, then try again."
+            else:
+                hint = (
+                    "Install Sober (Flatpak org.vinegarhq.Sober) and run it once so it "
+                    "registers the roblox-player: link handler."
+                )
+            return RobloxAPI._launch_failure(
+                "ROBLOX_PROTOCOL_UNAVAILABLE",
+                "Roblox Link Handler Not Found",
+                f"No application opened the roblox-player: link.\n\n{hint}",
+                detail=f"{command[0]} exited with {completed.returncode}: {detail}",
+            )
+        return OperationResult.success()
+
+    @staticmethod
     def _execute_launch(url, launcher_preference, custom_launcher_path=""):
-        """Execute the Roblox launch with the specified launcher"""
+        """Open the Roblox link with the automatic handler or a custom program."""
         try:
             if launcher_preference == "custom":
                 raw_custom_path = str(custom_launcher_path or "").strip()
                 if not raw_custom_path:
-                    return OperationResult.failure(
+                    return RobloxAPI._launch_failure(
                         "CUSTOM_LAUNCHER_NOT_SET",
                         "Custom Launcher Not Set",
-                        "Choose a custom launcher executable in Roblox Launcher settings.",
+                        "Choose a custom launcher program in Roblox Launcher settings.",
                     )
-                custom_path = Path(raw_custom_path)
-                if custom_path.suffix.lower() != ".exe":
-                    return OperationResult.failure(
-                        "CUSTOM_LAUNCHER_INVALID",
-                        "Invalid Custom Launcher",
-                        "The custom launcher must be an executable file.",
-                        detail=f"Selected path: {custom_path}",
-                    )
+                custom_path = Path(os.path.expanduser(raw_custom_path))
                 if not custom_path.exists():
-                    return OperationResult.failure(
+                    return RobloxAPI._launch_failure(
                         "LAUNCHER_NOT_FOUND",
                         "Custom Launcher Not Found",
                         "The selected custom launcher could not be found.",
                         detail=f"Expected path: {custom_path}",
                     )
-
-                subprocess.Popen([str(custom_path), url], creationflags=subprocess.CREATE_NO_WINDOW)
+                if roblox_env.is_macos() and custom_path.suffix.lower() == ".app":
+                    command = ["open", "-a", str(custom_path), url]
+                elif custom_path.is_file() and os.access(custom_path, os.X_OK):
+                    command = [str(custom_path), url]
+                else:
+                    return RobloxAPI._launch_failure(
+                        "CUSTOM_LAUNCHER_INVALID",
+                        "Invalid Custom Launcher",
+                        "The custom launcher must be an executable file"
+                        + (" or a .app bundle." if roblox_env.is_macos() else "."),
+                        detail=f"Selected path: {custom_path}",
+                    )
+                subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
                 print(f"[SUCCESS] Launched with Custom Launcher: {custom_path}")
                 return OperationResult.success()
 
-            if launcher_preference == "bloxstrap":
-                local_appdata = os.getenv('LOCALAPPDATA')
-                if not local_appdata:
-                    return OperationResult.failure(
-                        "LOCALAPPDATA_MISSING",
-                        "Windows App Data Missing",
-                        "The LOCALAPPDATA directory could not be located.",
-                    )
-                
-                bloxstrap_path = Path(local_appdata) / 'Bloxstrap' / 'Bloxstrap.exe'
-                if not bloxstrap_path.exists():
-                    return OperationResult.failure(
-                        "LAUNCHER_NOT_FOUND",
-                        "Bloxstrap Not Found",
-                        "Bloxstrap is not installed. Install it or select another launcher.",
-                        detail=f"Expected path: {bloxstrap_path}",
-                    )
-                
-                subprocess.Popen([str(bloxstrap_path), "-player", url], creationflags=subprocess.CREATE_NO_WINDOW)
-                print("[SUCCESS] Launched with Bloxstrap!")
-                return OperationResult.success()
-            
-            elif launcher_preference == "fishstrap":
-                local_appdata = os.getenv('LOCALAPPDATA')
-                if not local_appdata:
-                    return OperationResult.failure(
-                        "LOCALAPPDATA_MISSING",
-                        "Windows App Data Missing",
-                        "The LOCALAPPDATA directory could not be located.",
-                    )
-                
-                fishstrap_path = Path(local_appdata) / 'Fishstrap' / 'Fishstrap.exe'
-                if not fishstrap_path.exists():
-                    return OperationResult.failure(
-                        "LAUNCHER_NOT_FOUND",
-                        "Fishstrap Not Found",
-                        "Fishstrap is not installed. Install it or select another launcher.",
-                        detail=f"Expected path: {fishstrap_path}",
-                    )
-                
-                subprocess.Popen([str(fishstrap_path), "-player", url], creationflags=subprocess.CREATE_NO_WINDOW)
-                print("[SUCCESS] Launched with Fishstrap!")
-                return OperationResult.success()
-            
-            elif launcher_preference == "froststrap":
-                local_appdata = os.getenv('LOCALAPPDATA')
-                if not local_appdata:
-                    return OperationResult.failure(
-                        "LOCALAPPDATA_MISSING",
-                        "Windows App Data Missing",
-                        "The LOCALAPPDATA directory could not be located.",
-                    )
-                
-                froststrap_path = Path(local_appdata) / 'Froststrap' / 'Froststrap.exe'
-                if not froststrap_path.exists():
-                    return OperationResult.failure(
-                        "LAUNCHER_NOT_FOUND",
-                        "Froststrap Not Found",
-                        "Froststrap is not installed. Install it or select another launcher.",
-                        detail=f"Expected path: {froststrap_path}",
-                    )
-                
-                subprocess.Popen([str(froststrap_path), "-player", url], creationflags=subprocess.CREATE_NO_WINDOW)
-                print("[SUCCESS] Launched with Froststrap!")
-                return OperationResult.success()
-            
-            elif launcher_preference == "voidstrap":
-                local_appdata = os.getenv('LOCALAPPDATA')
-                if not local_appdata:
-                    return OperationResult.failure(
-                        "LOCALAPPDATA_MISSING",
-                        "Windows App Data Missing",
-                        "The LOCALAPPDATA directory could not be located.",
-                    )
-                
-                voidstrap_path = Path(local_appdata) / 'Voidstrap' / 'Voidstrap.exe'
-                if not voidstrap_path.exists():
-                    return OperationResult.failure(
-                        "LAUNCHER_NOT_FOUND",
-                        "Voidstrap Not Found",
-                        "Voidstrap is not installed. Install it or select another launcher.",
-                        detail=f"Expected path: {voidstrap_path}",
-                    )
-                
-                subprocess.Popen([str(voidstrap_path), "-player", url], creationflags=subprocess.CREATE_NO_WINDOW)
-                print("[SUCCESS] Launched with Voidstrap!")
-                return OperationResult.success()
-            
-            elif launcher_preference == "client":
-                RobloxAPI.quarantine_installers()
-                
-                local_appdata = os.getenv('LOCALAPPDATA')
-                if not local_appdata:
-                    return OperationResult.failure(
-                        "LOCALAPPDATA_MISSING",
-                        "Windows App Data Missing",
-                        "The LOCALAPPDATA directory could not be located.",
-                    )
-                
-                versions_dir = Path(local_appdata) / 'Roblox' / 'Versions'
-                if not versions_dir.exists():
-                    return OperationResult.failure(
-                        "ROBLOX_NOT_INSTALLED",
-                        "Roblox Client Not Found",
-                        "Roblox Player does not appear to be installed.",
-                        detail=f"Expected directory: {versions_dir}",
-                    )
-                
-                version_folders = [d for d in versions_dir.iterdir() if d.is_dir() and d.name.startswith('version-')]
-                if not version_folders:
-                    return OperationResult.failure(
-                        "ROBLOX_NOT_INSTALLED",
-                        "Roblox Client Not Found",
-                        "No installed Roblox Player version could be found.",
-                        detail=f"Versions directory: {versions_dir}",
-                    )
-                
-                latest_version = max(version_folders, key=lambda x: x.stat().st_mtime)
-                client_path = latest_version / 'RobloxPlayer'
-                
-                if not client_path.exists():
-                    return OperationResult.failure(
-                        "ROBLOX_EXECUTABLE_MISSING",
-                        "Roblox Client Not Found",
-                        "The Roblox Player executable is missing. Reinstall Roblox or select another launcher.",
-                        detail=f"Expected path: {client_path}",
-                    )
-                
-                subprocess.Popen([str(client_path), url], creationflags=subprocess.CREATE_NO_WINDOW)
-                print(f"[SUCCESS] Launched with Roblox Client from {latest_version.name}!")
-                return OperationResult.success()
-            
-            elif launcher_preference == "default":
-                os.startfile(url)
-                print("[SUCCESS] Roblox launched successfully!")
-                return OperationResult.success()
+            if launcher_preference == "default":
+                result = RobloxAPI._open_link(url)
+                if result:
+                    print("[SUCCESS] Roblox launched successfully!")
+                return result
 
-            return OperationResult.failure(
+            return RobloxAPI._launch_failure(
                 "LAUNCHER_INVALID",
                 "Invalid Roblox Launcher",
                 "The configured Roblox launcher is not supported.",
                 detail=f"Configured launcher: {launcher_preference}",
             )
-                
+
         except PermissionError as exc:
             detail = diagnostics.redact(exc)
             print(f"[ERROR] Roblox launch permission error: {detail}")
-            return OperationResult.failure(
+            return RobloxAPI._launch_failure(
                 "LAUNCH_PERMISSION_DENIED",
                 "Roblox Launch Blocked",
-                "Windows denied permission to start the selected launcher.",
+                "The system denied permission to start the selected launcher.",
                 detail=detail,
             )
         except FileNotFoundError as exc:
             detail = diagnostics.redact(exc)
             print(f"[ERROR] Roblox launcher file missing: {detail}")
-            return OperationResult.failure(
+            return RobloxAPI._launch_failure(
                 "LAUNCHER_NOT_FOUND",
                 "Roblox Launcher Not Found",
                 "The selected Roblox launcher could not be found.",
                 detail=detail,
             )
+        except subprocess.TimeoutExpired as exc:
+            detail = diagnostics.redact(exc)
+            print(f"[ERROR] Roblox launcher timed out: {detail}")
+            return RobloxAPI._launch_failure(
+                "ROBLOX_LAUNCH_FAILED",
+                "Roblox Could Not Start",
+                "The link opener did not respond in time. Try again.",
+                detail=detail,
+            )
         except OSError as exc:
             detail = diagnostics.redact(f"{type(exc).__name__}: {exc}")
             print(f"[ERROR] Failed to launch Roblox: {detail}")
-            error_code = getattr(exc, "winerror", None)
-            if error_code is None:
-                error_code = exc.errno
-            if (launcher_preference == "default" and isinstance(error_code, int)
-                    and (error_code & 0xFFFFFFFF) in _MISSING_PROTOCOL_ERRORS):
-                return OperationResult.failure(
-                    "ROBLOX_PROTOCOL_UNAVAILABLE",
-                    "Roblox Link Handler Not Found",
-                    "Windows could not find an application to open roblox-player links.\n\n"
-                    "In Settings > Roblox, select Roblox Client (direct .exe) "
-                    "or the launcher you have installed. You can also reinstall "
-                    "Roblox from roblox.com to repair its link registration.",
-                    detail=detail,
-                )
-            return OperationResult.failure(
+            return RobloxAPI._launch_failure(
                 "ROBLOX_LAUNCH_FAILED",
                 "Roblox Could Not Start",
-                "Windows could not start Roblox. Check the selected launcher and try again.",
+                "The system could not start Roblox. Check the selected launcher and try again.",
                 detail=detail,
             )
         except Exception as exc:
             print(f"[ERROR] Failed to launch Roblox: {diagnostics.redact(exc)}")
             result = unexpected_result("Launching Roblox", exc)
             return replace(result, detail=diagnostics.redact(result.detail))
-    
+
     @staticmethod
     def validate_cookie(cookie):
         """Validate a Roblox security cookie with detailed status."""

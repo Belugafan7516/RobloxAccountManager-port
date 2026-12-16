@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import threading
 import time
 import random
@@ -21,6 +20,7 @@ import features.presence as presence_mod
 import features.settings_store as settings_store
 from utils.app_paths import get_data_dir
 from utils.atomic_io import quarantine_corrupt, write_json_atomic
+from utils.process_control import terminate_process_tree
 
 _CONFIG_FILE = os.path.join(get_data_dir(), "auto_rejoin.json")
 _CONFIG_LOCK = threading.RLock()
@@ -150,34 +150,12 @@ def _terminate_process(
         if current is None or abs(current[0] - create_time) > 0.01:
             return True, "Process already exited."
 
-        try:
-            result = subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(pid)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW,
-                timeout=10,
-            )
-            output = (result.stdout or result.stderr or "").strip()
-            last_detail = output[-500:]
-            if result.returncode != 0:
-                print(
-                    f"[Auto-Rejoin] [{account}] taskkill failed for PID {pid} "
-                    f"(attempt {attempt}/3, exit {result.returncode})"
-                )
-                try:
-                    process = psutil.Process(pid)
-                    if abs(process.create_time() - create_time) <= 0.01:
-                        process.kill()
-                except (OSError, psutil.Error):
-                    pass
-        except Exception as exc:
-            last_detail = str(exc)
+        error = terminate_process_tree(pid, expected_create_time=create_time)
+        if error:
+            last_detail = error
             print(
                 f"[Auto-Rejoin] [{account}] Failed to terminate PID {pid} "
-                f"(attempt {attempt}/3): {exc}"
+                f"(attempt {attempt}/3): {error}"
             )
 
         deadline = time.monotonic() + 3.0
