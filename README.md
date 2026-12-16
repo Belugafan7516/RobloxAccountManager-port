@@ -9,7 +9,7 @@
 
 <p align="center">
   An open-source Roblox account manager for macOS and Ubuntu (POSIX port).<br>
-  Organize accounts, launch multiple clients, and join games from the app.
+  Organise accounts, launch multiple clients, and join games from the app.
 </p>
 
 <p align="center">
