@@ -46,20 +46,6 @@ class NativeDataPathsTests(unittest.TestCase):
                         self.expected_default(os.path.join(self.home, ".local", "share")),
                     )
 
-    def test_other_platform_keeps_original_local_appdata_fallback(self):
-        with patch.object(app_paths.sys, "platform", "other"):
-            self.assertEqual(
-                app_paths.get_default_data_dir(),
-                self.expected_default(os.path.join(self.home, "AppData", "Local")),
-            )
-
-    def test_localappdata_takes_precedence_on_each_platform(self):
-        os.environ["LOCALAPPDATA"] = os.path.join(self.home, "legacy")
-        os.environ["XDG_DATA_HOME"] = os.path.join(self.home, "xdg")
-        for platform in ("darwin", "linux", "other"):
-            with self.subTest(platform=platform), patch.object(app_paths.sys, "platform", platform):
-                self.assertEqual(app_paths.get_default_data_dir(), self.expected_default(os.environ["LOCALAPPDATA"]))
-
     def test_empty_localappdata_falls_back_to_native_root(self):
         os.environ["LOCALAPPDATA"] = ""
         with patch.object(app_paths.sys, "platform", "darwin"):

@@ -979,9 +979,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._diagnostics_heartbeat.start()
 
         for candidate in [
-            os.path.join(get_data_dir(), "icon.ico"),
+            os.path.join(get_data_dir(), "icon.png"),
             icon_path,
-            get_resource_path("assets", "icon.ico"),
+            get_resource_path("assets", "icon.png"),
         ]:
             if candidate and os.path.exists(candidate):
                 self._icon_path = candidate
@@ -7383,9 +7383,9 @@ def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
     _show_account_recovery_warning(manager)
 
     if not icon_path or not os.path.exists(icon_path):
-        icon_path = os.path.join(get_data_dir(), "icon.ico")
+        icon_path = os.path.join(get_data_dir(), "icon.png")
         if not os.path.exists(icon_path):
-            _alt = get_resource_path("assets", "icon.ico")
+            _alt = get_resource_path("assets", "icon.png")
             icon_path = _alt if os.path.exists(_alt) else None
 
     if icon_path and os.path.exists(icon_path):
