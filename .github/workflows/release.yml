@@ -1,43 +1,19 @@
-name: Release
+name: Release (macOS and Linux)
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag in vX.Y.Z format"
-        required: true
 
 permissions:
-  actions: read
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    runs-on: windows-latest
-    env:
-      RAM_RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      RELEASE_THUMBPRINT: '95619A619F6C383AC727CB4668ED38F6CDD1F089'
-
+  macos:
+    runs-on: macos-14
     steps:
-      - name: Check production signing configuration
-        shell: pwsh
-        run: |
-          if ($env:RAM_RELEASE_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
-            throw "Expected a release tag in vX.Y.Z format."
-          }
-          if ($env:RELEASE_THUMBPRINT -notmatch '^[A-Fa-f0-9]{40}$' -or
-              $env:RELEASE_THUMBPRINT -eq 'C2713034F69DC7531852BE6BB004A7198232B2C7') {
-            throw "RELEASE_THUMBPRINT must be the production certificate SHA-1 thumbprint without spaces."
-          }
-
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ env.RAM_RELEASE_TAG }}
-          persist-credentials: false
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -49,57 +25,69 @@ jobs:
       - name: Install Python
         run: uv python install 3.15
 
-      - name: Sync dependencies
-        run: |
-          uv sync --locked --group build
+      - name: Build .app
+        run: bash packaging/build-macos-app.sh
 
-      - name: Build with PyInstaller
-        run: uv run --no-sync python scripts/build.py
-
-      - name: Upload release build for signing
-        id: unsigned
+      - name: Upload
         uses: actions/upload-artifact@v7
         with:
-          name: EvanovarRAM-unsigned-${{ github.run_attempt }}
-          path: dist/EvanovarRAM-${{ env.RAM_RELEASE_TAG }}.exe
+          name: macos-arm64
+          path: build/Evanovar-RAM-*-macos-arm64.zip
           if-no-files-found: error
-          retention-days: 1
 
-      - name: Request production signing and wait for approval
-        uses: signpath/github-action-submit-signing-request@v3
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          api-token: ${{ secrets.SIGNPATH_RELEASE_API_TOKEN }}
-          organization-id: 8e3e635e-89d8-4e59-b1a2-8af3fbc8abe0
-          project-slug: RobloxAccountManager
-          signing-policy-slug: release-signing
-          artifact-configuration-slug: windows-exe
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 7200
-          output-artifact-directory: ${{ runner.temp }}/signed-release
+          version: "0.13.0"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
-      - name: Verify production signature and version
-        shell: pwsh
+      - name: Install Python
+        run: uv python install 3.15
+
+      - name: Build .deb
+        run: bash packaging/build-linux-deb.sh
+
+      - name: Smoke-test the packaged app
+        env:
+          QT_QPA_PLATFORM: offscreen
+          RAM_DATA_DIR: ${{ runner.temp }}/ram-smoke
         run: |
-          $file = Get-Item -LiteralPath "$env:RUNNER_TEMP/signed-release/EvanovarRAM-$env:RAM_RELEASE_TAG.exe" -ErrorAction Stop
-          $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
-          if ($signature.Status -ne 'Valid' -or
-              $signature.SignerCertificate.Thumbprint -ne $env:RELEASE_THUMBPRINT -or
-              $null -eq $signature.TimeStamperCertificate) {
-            throw "Expected a valid, timestamped production signature. Status: $($signature.Status)"
-          }
-          $version = $env:RAM_RELEASE_TAG.Substring(1) + '.0'
-          if ($file.VersionInfo.ProductName -cne 'Evanovar RAM' -or
-              $file.VersionInfo.ProductVersion -ne $version -or $file.VersionInfo.FileVersion -ne $version) {
-            throw "Signed executable metadata does not match this release."
-          }
-          Write-Host "Verified $version signed by $($signature.SignerCertificate.Subject)"
+          set +e
+          timeout 40 build/dist/EvanovarRAM/EvanovarRAM
+          code=$?
+          set -e
+          # 124 means the app was still running when the timeout ended, which is success.
+          test "$code" -eq 124
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-amd64
+          path: build/deb/*.deb
+          if-no-files-found: error
+
+  publish:
+    needs: [macos, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Create release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: Evanovar RAM ${{ github.event.inputs.tag || github.ref_name }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: ${{ runner.temp }}/signed-release/EvanovarRAM-${{ env.RAM_RELEASE_TAG }}.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "${GITHUB_REF_NAME}" --generate-notes

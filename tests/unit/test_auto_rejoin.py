@@ -73,17 +73,14 @@ class AutoRejoinTests(unittest.TestCase):
             "_get_roblox_processes",
             side_effect=[alive, {}],
         ), patch.object(
-            auto_rejoin.subprocess,
-            "run",
-            return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
-        ) as run:
+            auto_rejoin,
+            "terminate_process_tree",
+            return_value="",
+        ) as terminate:
             closed, detail = auto_rejoin._terminate_process(identity, "test")
 
         self.assertTrue(closed, detail)
-        self.assertEqual(
-            run.call_args.args[0],
-            ["taskkill", "/T", "/F", "/PID", "101"],
-        )
+        terminate.assert_called_once_with(101, expected_create_time=10.0)
 
     def test_launch_tracking_requires_matching_user_id(self):
         worker = auto_rejoin.AutoRejoinWorker(
@@ -119,7 +116,7 @@ class AutoRejoinTests(unittest.TestCase):
 
     def _tracker_process(self, tracker):
         return Mock(cmdline=Mock(return_value=[
-            "RobloxPlayerBeta.exe", f"roblox-player:1+launchmode:play+browsertrackerid:{tracker}+robloxLocale:en_us",
+            "RobloxPlayer", f"roblox-player:1+launchmode:play+browsertrackerid:{tracker}+robloxLocale:en_us",
         ]))
 
     def test_launch_tracking_matches_the_launch_tracker_when_logs_have_no_user(self):
@@ -172,7 +169,7 @@ class AutoRejoinTests(unittest.TestCase):
     def test_process_tracker_needs_one_unambiguous_value(self):
         get = auto_rejoin.presence_mod.get_process_tracker
         self.assertEqual(get(self._tracker_process('777')), '777')
-        self.assertEqual(get(Mock(cmdline=Mock(return_value=['RobloxPlayerBeta.exe']))), '')
+        self.assertEqual(get(Mock(cmdline=Mock(return_value=['RobloxPlayer']))), '')
         both = Mock(cmdline=Mock(return_value=['browsertrackerid:1', 'browserTrackerId=2']))
         self.assertEqual(get(both), '')
         denied = Mock(cmdline=Mock(side_effect=auto_rejoin.psutil.AccessDenied(1)))

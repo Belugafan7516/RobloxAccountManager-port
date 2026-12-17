@@ -8,18 +8,22 @@ from unittest.mock import patch
 from utils import app_paths
 
 
+_DATA_ROOT = {"path": ""}
+
+
 def default_dir():
-    return os.path.join(os.environ["LOCALAPPDATA"], "Evanovar", "RobloxAccountManager", "AccountManagerData")
+    return os.path.join(_DATA_ROOT["path"], "Evanovar", "RobloxAccountManager", "AccountManagerData")
 
 
 class ResolveDataDirTests(unittest.TestCase):
     def setUp(self):
         self.local = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=self.local))
+        _DATA_ROOT["path"] = self.local
+        self.enterContext(patch.object(app_paths, "_native_user_data_root", return_value=self.local))
         self.enterContext(patch.object(app_paths, "_active_data_dir", None))
         os.environ.pop(app_paths.DATA_DIR_ENV, None)
 
-    def test_default_folder_is_in_local_app_data(self):
+    def test_default_folder_is_in_the_native_user_data_root(self):
         self.assertEqual(app_paths.resolve_data_dir(), default_dir())
 
     def test_folder_choice_applies_on_next_launch_and_override_takes_precedence(self):
@@ -75,7 +79,7 @@ class ResolveDataDirTests(unittest.TestCase):
 
     def test_relative_home_and_variable_paths_are_expanded(self):
         os.environ["RAM_TEST_BASE"] = os.path.join(tempfile.gettempdir(), "ram-base")
-        os.environ[app_paths.DATA_DIR_ENV] = os.path.join("%RAM_TEST_BASE%", "profile")
+        os.environ[app_paths.DATA_DIR_ENV] = os.path.join("$RAM_TEST_BASE", "profile")
         expanded = app_paths.resolve_data_dir()
         self.assertTrue(os.path.isabs(expanded))
         self.assertTrue(expanded.endswith(os.path.join("ram-base", "profile")))
@@ -122,6 +126,43 @@ class DataDirArgumentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             app_paths.apply_data_dir_argument(["ram.exe", "--data-dir", folder])
             self.assertEqual(app_paths.resolve_data_dir(), os.path.abspath(folder))
+
+
+class NativeUserDataRootTests(unittest.TestCase):
+    def test_macos_uses_application_support(self):
+        with patch.object(app_paths.sys, "platform", "darwin"):
+            self.assertEqual(
+                app_paths._native_user_data_root(),
+                os.path.expanduser("~/Library/Application Support"),
+            )
+
+    def test_linux_honours_an_absolute_xdg_data_home(self):
+        with patch.object(app_paths.sys, "platform", "linux"), patch.dict(
+            os.environ, {"XDG_DATA_HOME": "/custom/data"}
+        ):
+            self.assertEqual(app_paths._native_user_data_root(), "/custom/data")
+
+    def test_linux_ignores_a_relative_xdg_data_home(self):
+        with patch.object(app_paths.sys, "platform", "linux"), patch.dict(
+            os.environ, {"XDG_DATA_HOME": "relative/path"}
+        ):
+            self.assertEqual(
+                app_paths._native_user_data_root(), os.path.expanduser("~/.local/share")
+            )
+
+    def test_linux_defaults_to_local_share(self):
+        environment = {key: value for key, value in os.environ.items() if key != "XDG_DATA_HOME"}
+        with patch.object(app_paths.sys, "platform", "linux"), patch.dict(
+            os.environ, environment, clear=True
+        ):
+            self.assertEqual(
+                app_paths._native_user_data_root(), os.path.expanduser("~/.local/share")
+            )
+
+    def test_other_platforms_are_rejected(self):
+        with patch.object(app_paths.sys, "platform", "win32"):
+            with self.assertRaises(OSError):
+                app_paths._native_user_data_root()
 
 
 if __name__ == "__main__":

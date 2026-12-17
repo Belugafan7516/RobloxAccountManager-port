@@ -12,9 +12,6 @@ HIDDEN_SETTING = "nav_category_hidden"
 DEFAULT_ORDER = (
     "Accounts",
     "Auto-Rejoin",
-    "Anti AFK",
-    "Multi Roblox",
-    "Headless Manager",
     "Settings",
     "Console",
 )

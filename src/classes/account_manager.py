@@ -25,11 +25,10 @@ from .encryption import (
 )
 from .operation_result import OperationResult, unexpected_result
 from .roblox_api import RobloxAPI
-lazy from features import account_actions, launch_monitor
+lazy from features import launch_monitor
 lazy from selenium import webdriver
 lazy from selenium.common.exceptions import SessionNotCreatedException, WebDriverException
 lazy from selenium.webdriver.chrome.options import Options as ChromeOptions
-lazy from selenium.webdriver.chrome.service import Service as ChromeService
 lazy from selenium.webdriver.edge.options import Options as EdgeOptions
 lazy from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from utils.app_paths import get_data_dir
@@ -400,26 +399,18 @@ class RobloxAccountManager:
 
     def setup_browser_driver(self, browser=None, browser_path=None, *, interactive=False):
         if browser is None:
-            selected_key = "chromium" if browser_path and "chromium" in browser_path.lower() else "chrome"
-            bundled_driver = (
-                os.path.join(os.path.dirname(browser_path), "chromedriver.exe")
-                if selected_key == "chromium" and browser_path
-                else ""
-            )
             browser = {
-                "key": selected_key,
-                "label": "Chromium" if selected_key == "chromium" else "Google Chrome",
+                "key": "chrome",
+                "label": "Google Chrome",
                 "driver_type": "chrome",
                 "executable_path": browser_path or "",
-                "driver_path": bundled_driver,
-                "bundled": selected_key == "chromium",
+                "driver_path": "",
+                "bundled": False,
             }
 
         browser_key = str(self._browser_value(browser, "key", "chrome")).lower()
         browser_label = self._browser_value(browser, "label", browser_key)
         executable_path = self._browser_value(browser, "executable_path", "")
-        driver_path = self._browser_value(browser, "driver_path", "")
-        bundled = bool(self._browser_value(browser, "bundled", False))
         profile_dir = self.create_temp_profile()
 
         if executable_path and not os.path.isfile(executable_path):
@@ -429,7 +420,7 @@ class RobloxAccountManager:
                 f"{browser_label} Not Found",
                 (
                     f"{browser_label} could not be found. Select another browser or "
-                    "use the built-in Chromium under Settings -> Misc."
+                    "install it, or choose another browser under Settings -> Misc."
                 ),
                 detail=f"Expected path: {executable_path}",
             )
@@ -487,18 +478,6 @@ class RobloxAccountManager:
                     driver = webdriver.Firefox(options=options)
                 elif browser_key == "edge":
                     driver = webdriver.Edge(options=options)
-                elif bundled:
-                    if not driver_path or not os.path.isfile(driver_path):
-                        return OperationResult.failure(
-                            "BROWSER_DRIVER_MISSING",
-                            "Chromium Driver Missing",
-                            "The Chromium installation is incomplete. Download Chromium again.",
-                            detail=f"Missing driver: {driver_path}",
-                        )
-                    driver = webdriver.Chrome(
-                        service=ChromeService(driver_path),
-                        options=options,
-                    )
                 else:
                     driver = webdriver.Chrome(options=options)
 
@@ -533,7 +512,7 @@ class RobloxAccountManager:
             return OperationResult.failure(
                 "BROWSER_PERMISSION_DENIED",
                 "Browser Start Blocked",
-                "Windows denied permission to start the browser.",
+                "The system denied permission to start the browser.",
                 detail=str(exc),
             )
         except Exception as exc:
@@ -1190,12 +1169,6 @@ class RobloxAccountManager:
     def launch_roblox(self, username, game_id="", private_server_id="", launcher_preference="default", job_id="", custom_launcher_path=""):
         # All entry points (batch, Auto-Rejoin and WebSocket) share this gate.
         with launch_monitor.LAUNCH_LOCK:
-            session = account_actions._mr_handle if account_actions.is_multi_roblox_running() else None
-            if session is not None:
-                ready = launch_monitor.wait_for_launch_slot(session)
-                if not ready:
-                    return ready
-            # Why didnt I do this instead bruh
             return self._launch_roblox(
                 username, game_id, private_server_id, launcher_preference,
                 job_id, custom_launcher_path,

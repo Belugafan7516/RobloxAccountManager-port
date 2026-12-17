@@ -13,9 +13,7 @@ import time
 from typing import Callable
 
 import psutil
-from macapi import win32api
-from macapi import win32gui
-from macapi import win32process
+from utils import roblox_env
 
 
 _TRACKER_PATTERN = re.compile(
@@ -93,12 +91,11 @@ def get_roblox_log_entries(
     earliest_time: datetime | None = None,
     latest_time: datetime | None = None,
 ) -> list[RobloxLogEntry]:
-    logs_dir = os.path.join(
-        os.getenv("LOCALAPPDATA", ""),
-        "Roblox",
-        "logs",
+    logs_dir = next(
+        (str(path) for path in roblox_env.roblox_log_dirs() if path.is_dir()),
+        "",
     )
-    if not os.path.isdir(logs_dir):
+    if not logs_dir:
         return []
 
     entries: list[RobloxLogEntry] = []
@@ -179,60 +176,17 @@ def get_roblox_log_entries(
     return entries
 
 
-def _get_exe_description(pid: int) -> str:
-    try:
-        process = psutil.Process(pid)
-        executable = process.exe()
-        translations = win32api.GetFileVersionInfo(
-            executable,
-            r"\VarFileInfo\Translation",
-        )
-        if not translations:
-            return ""
-        lang, codepage = translations[0]
-        key = (
-            f"\\StringFileInfo\\{lang:04X}{codepage:04X}"
-            "\\FileDescription"
-        )
-        return win32api.GetFileVersionInfo(executable, key) or ""
-    except Exception:
-        return ""
-
-
 def is_valid_roblox_game_client(
     pid: int,
     process_name_lower: str | None = None,
 ) -> bool:
     try:
         if process_name_lower is None:
-            try:
-                process_name_lower = psutil.Process(pid).name().lower()
-            except Exception:
-                return False
-
-        if process_name_lower != "robloxplayerbeta.exe":
-            return False
-
-        try:
-            create_time = float(psutil.Process(pid).create_time())
-        except Exception:
-            return False
-        cache_key = (pid, create_time)
-        with _PROCESS_CACHE_LOCK:
-            cached = _VALIDATION_CACHE.get(cache_key)
-        if cached is not None:
-            return cached
-
-        description = _get_exe_description(pid)
-        if description:
-            valid = "roblox" in description.lower()
-        else:
-            valid = True
-        with _PROCESS_CACHE_LOCK:
-            _VALIDATION_CACHE[cache_key] = valid
-        return valid
+            process_name_lower = psutil.Process(pid).name().lower()
     except Exception:
-        return process_name_lower == "robloxplayerbeta.exe" if process_name_lower else False
+        return False
+    return process_name_lower in roblox_env.roblox_process_names()
+
 
 def get_roblox_processes(
     force: bool = False,
@@ -257,7 +211,7 @@ def get_roblox_processes(
         for process in process_iter:
             try:
                 process_name = (process.info.get("name") or "").lower()
-                if process_name != "robloxplayerbeta.exe":
+                if process_name not in roblox_env.roblox_process_names():
                     continue
 
                 pid = int(process.info["pid"])
@@ -290,30 +244,6 @@ def get_roblox_processes(
         _PROCESS_CACHE = dict(processes)
         _PROCESS_CACHE_TIME = time.monotonic()
         return dict(_PROCESS_CACHE)
-
-
-def get_windows_by_pid(
-    pids: set[int] | None = None,
-) -> dict[int, list[int]]:
-    target_pids = set(pids) if pids is not None else set(get_roblox_processes())
-    windows: dict[int, list[int]] = {pid: [] for pid in target_pids}
-    if not target_pids:
-        return windows
-
-    def _callback(hwnd, _):
-        try:
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
-            if pid in target_pids:
-                windows[pid].append(hwnd)
-        except Exception:
-            pass
-        return True
-
-    try:
-        win32gui.EnumWindows(_callback, None)
-    except Exception:
-        pass
-    return windows
 
 
 def _get_roblox_processes() -> dict[int, tuple[float, psutil.Process]]:

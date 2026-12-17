@@ -25,11 +25,13 @@ class RobloxSettingsPathTests(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(self.directory)
-        self.default = self.root / "LocalAppData" / "Roblox" / "GlobalBasicSettings_13.xml"
+        self.default = self.root / "NativeRoblox" / "GlobalBasicSettings_13.xml"
         self.custom = self.root / "Custom location 中文" / "CustomSettings.xml"
         write_xml(self.default, "0.8")
         write_xml(self.custom, "0.6")
-        self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(self.default.parent.parent)}))
+        self.enterContext(patch.object(
+            settings.roblox_env, "default_roblox_settings_path", return_value=str(self.default)
+        ))
         self.enterContext(patch.object(settings, "get_data_dir", return_value=str(self.root / "Data")))
         self.enterContext(patch.object(settings_store, "_SETTINGS_PATH", str(self.root / "Data" / "ui_settings.json")))
         settings_store.invalidate()
@@ -63,9 +65,8 @@ class RobloxSettingsPathTests(unittest.TestCase):
         self.assertEqual(settings_store.get("unrelated"), "preserved")
         self.assertEqual(self.profile()["source"]["path"], str(self.custom))
 
-    def test_custom_path_works_when_local_appdata_is_unavailable(self):
-        with patch.dict(os.environ):
-            os.environ.pop("LOCALAPPDATA", None)
+    def test_custom_path_works_when_there_is_no_default_location(self):
+        with patch.object(settings.roblox_env, "default_roblox_settings_path", return_value=""):
             self.assertIsNone(settings.get_default_settings_path())
             self.assertTrue(settings.set_settings_path(str(self.custom)))
             self.assertEqual(settings.load_settings().data["path"], str(self.custom))

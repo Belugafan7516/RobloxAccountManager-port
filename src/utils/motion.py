@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import ctypes
-from ctypes import wintypes
 import weakref
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, Qt, QVariantAnimation
@@ -16,18 +14,11 @@ HOVER_MS = 130
 PRESS_MS = 80
 FADE_MS = 150
 _MARKER = "_motion_attached"
-_SPI_GETCLIENTAREAANIMATION = 0x1042
 
 
 def system_animations_enabled() -> bool:
-    try:
-        flag = wintypes.BOOL(1)
-        ok = ctypes.windll.user32.SystemParametersInfoW(
-            _SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(flag), 0,
-        )
-        return bool(flag.value) if ok else True
-    except (AttributeError, OSError):
-        return True
+    """Qt has no portable reduced-motion query, so only the app setting applies."""
+    return True
 
 
 def animations_enabled(settings: dict | None = None) -> bool:

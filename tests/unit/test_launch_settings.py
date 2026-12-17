@@ -9,7 +9,7 @@ class LaunchSettingsTests(unittest.TestCase):
     def setUp(self):
         self.settings = {
             'roblox_launcher': 'custom',
-            'custom_roblox_launcher_path': 'C:/Example/RobloxPlayerBeta.exe',
+            'custom_roblox_launcher_path': '/Applications/Example/RobloxPlayer',
         }
         self.manager = SimpleNamespace(
             accounts={'demo': {'cookie': 'test'}},

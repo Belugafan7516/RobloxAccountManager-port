@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ctypes
 import os
 import re
 import shutil
@@ -29,7 +28,6 @@ _ROOT_DIR = get_app_dir()
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
-import psutil
 
 from PySide6.QtCore import (
     QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal,
@@ -70,23 +68,16 @@ import features.account_filter as account_filter
 import features.account_order as account_order
 import features.avatars as avatars
 import features.cookie_validator as cookie_validator_mod
-import features.chromium as chromium_mod
 import features.diagnostics as diagnostics
 import features.favorites as favorites_mod
 import features.groups as groups
 import features.category_layout as category_layout
 import features.game_selector as game_selector_mod
-import features.headless_manager as headless_manager_mod
 import features.presence as presence_mod
 import features.private_servers as private_servers_mod
-import features.roblox_downloader as roblox_downloader_mod
 import features.roblox_plus as roblox_plus_mod
 import features.roblox_settings as roblox_settings_mod
-import features.updater as updater_mod
 import features.websocket_server as ws_mod
-import features.window_grid as window_grid_mod
-import features.window_renamer as window_renamer_mod
-import features.windows_startup as windows_startup_mod
 
 
 class _DragDropFilter(QObject):
@@ -525,204 +516,17 @@ class _Bridge(QObject):
     launch_done = Signal(object) # OperationResult from any join/launch worker
     avatar_ready = Signal(str, object) # (username, image_bytes) from avatar worker
     rejoin_status = Signal(str, str) # (account, status_str) from rejoin worker
-    afk_tooltip = Signal(str, int, int) # (message, x, y) pass None to hide
-    mr_download_done = Signal(bool) # (success) from download_handle64 worker
-    shortcut_toggle_done = Signal(str, bool, object) # (kind, enabled, OperationResult) from a shortcut worker
-    chromium_progress = Signal(int, str) # (percent 0-100, label text) from chromium download
-    chromium_done = Signal(object) # OperationResult from Chromium download
-    chromium_status = Signal(object) # OperationResult from latest build check
-    roblox_download_progress = Signal(int, str) # (percent 0-100, current operation)
-    roblox_download_done = Signal(bool, str, str) # (success, result_type, message)
     presence_update = Signal(object) # set[str] of online usernames
     plus_status_done = Signal(object) # usernames whose plus status changed
     cookie_validated = Signal(str, str) # (username, status) from validator worker
     cookie_check_done = Signal(object) # (usernames, start time) from a manual cookie check
-    update_available = Signal(str) # (latest_version) from update check worker
-    update_check_finished = Signal(object) # OperationResult from a manual update check
-    update_progress = Signal(int) # (pct 0-100) from auto download worker
-    update_done = Signal(bool, str) # (success, error_msg) from auto download worker
     join_place_resolved = Signal(object) # dict payload from Place ID resolution worker
     recent_game_saved = Signal() # a recent-game entry was written and needs a list refresh
-    headless_update = Signal(object) # list[dict] of running Roblox processes from Headless Manager scan
-    headless_avatar_ready = Signal(object, object) # (row key, image_bytes) from Headless Manager avatar worker
     roblox_settings_loaded = Signal(object) # OperationResult from Roblox settings load
     roblox_settings_applied = Signal(object) # OperationResult from Roblox settings apply
     roblox_settings_auto_applied = Signal(object) # OperationResult from Roblox settings Auto Apply
     roblox_settings_path_changed = Signal(object)
     console_wakeup = Signal()
-
-
-SKIPPED_UPDATE_SETTING = "skipped_update_version"
-class _FloatingTooltip(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowFlags(
-            Qt.WindowType.ToolTip |
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.WindowStaysOnTopHint
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-
-        self._label = QLabel("", self)
-        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._size_percent = 100
-        self.set_size_percent(self._size_percent)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self._label)
-
-        self._update_timer = QTimer(self)
-        self._update_timer.setInterval(150)
-        self._update_timer.timeout.connect(self._follow_cursor)
-
-        self.hide()
-
-    def set_size_percent(self, size_percent: int):
-        self._size_percent = max(50, min(200, int(size_percent)))
-        scale = self._size_percent / 100
-        font_size = max(8, round(11 * scale))
-        vertical_padding = max(3, round(5 * scale))
-        horizontal_padding = max(6, round(12 * scale))
-        theme_runtime.bind_style(self._label, f"""
-            QLabel {{ color: {theme_styles.TEXT}; background-color: {theme_styles.PANEL}; border: 1px solid {theme_styles.LINE}; border-radius: 4px; padding: {vertical_padding}px {horizontal_padding}px; font-size: {font_size}px; font-weight: bold; }}
-            """)
-        self.adjustSize()
-
-    def show_message(self, message: str, _x: int, _y: int):
-        if not message:
-            self._update_timer.stop()
-            super().hide()
-            return
-        self._label.setText(message)
-        self.adjustSize()
-        cursor = QCursor.pos()
-        self._place_at(cursor.x(), cursor.y())
-        super().show()
-        self._update_timer.start()
-
-    def hide(self):
-        self._update_timer.stop()
-        super().hide()
-
-    def _place_at(self, x: int, y: int):
-        sx, sy = x + 5, y + 5
-        screen = QApplication.screenAt(QPoint(x, y)) or QApplication.primaryScreen()
-        if screen:
-            geo = screen.availableGeometry()
-            sx = min(sx, geo.right()  - self.width()  - 8)
-            sy = min(sy, geo.bottom() - self.height() - 8)
-            sx = max(sx, geo.left() + 8)
-            sy = max(sy, geo.top()  + 8)
-        self.move(sx, sy)
-
-    def _follow_cursor(self):
-        if not self.isVisible():
-            self._update_timer.stop()
-            return
-        cursor = QCursor.pos()
-        self._place_at(cursor.x(), cursor.y())
-
-class _HotkeyCaptureButton(QPushButton):
-    recording_started = Signal()
-    recording_canceled = Signal()
-    sequence_changed = Signal(str)
-
-    _MODIFIER_KEYS = {
-        Qt.Key.Key_Control,
-        Qt.Key.Key_Shift,
-        Qt.Key.Key_Alt,
-        Qt.Key.Key_Meta,
-    }
-
-    def __init__(self, sequence: str, parent=None):
-        super().__init__(parent)
-        self._sequence = sequence or window_grid_mod.DEFAULT_HOTKEY
-        self._recording = False
-        self._pending_sequence = ""
-        self._pending_key = 0
-        self.setText(self._sequence)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.clicked.connect(self._begin_recording)
-
-    def set_sequence(self, sequence: str) -> None:
-        self._sequence = sequence or window_grid_mod.DEFAULT_HOTKEY
-        if not self._recording:
-            self.setText(self._sequence)
-
-    def _begin_recording(self) -> None:
-        if self._recording:
-            return
-        self._recording = True
-        self._pending_sequence = ""
-        self._pending_key = 0
-        self.setText("Recording...")
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.grabKeyboard()
-        self.recording_started.emit()
-
-    def _finish_recording(self) -> None:
-        sequence = self._pending_sequence
-        self._recording = False
-        self._pending_sequence = ""
-        self._pending_key = 0
-        self.releaseKeyboard()
-        self._sequence = sequence
-        self.setText(sequence)
-        self.sequence_changed.emit(sequence)
-
-    def _cancel_recording(self) -> None:
-        if not self._recording:
-            return
-        self._recording = False
-        self._pending_sequence = ""
-        self._pending_key = 0
-        self.releaseKeyboard()
-        self.setText(self._sequence)
-        self.recording_canceled.emit()
-
-    def keyPressEvent(self, event) -> None:
-        if not self._recording:
-            super().keyPressEvent(event)
-            return
-        if event.isAutoRepeat():
-            event.accept()
-            return
-
-        key = event.key()
-        if key == Qt.Key.Key_Escape:
-            self._cancel_recording()
-            event.accept()
-            return
-        if key in self._MODIFIER_KEYS:
-            event.accept()
-            return
-
-        sequence = QKeySequence(event.keyCombination()).toString(
-            QKeySequence.SequenceFormat.PortableText
-        )
-        if sequence:
-            self._pending_sequence = sequence
-            self._pending_key = key
-            self.setText("Release to assign")
-        event.accept()
-
-    def keyReleaseEvent(self, event) -> None:
-        if not self._recording:
-            super().keyReleaseEvent(event)
-            return
-        if (
-            self._pending_sequence
-            and event.key() == self._pending_key
-        ):
-            self._finish_recording()
-        event.accept()
-
-    def focusOutEvent(self, event) -> None:
-        if self._recording:
-            self._cancel_recording()
-        super().focusOutEvent(event)
 
 
 class _PrivateServerManagerDialog(QDialog):
@@ -1139,8 +943,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             roblox_settings_mod.apply_saved_customizations
         )
         self._last_operation_error = ("", 0.0)
-        self._chromium_download_active = False
-        self._chromium_status_result = None
         self._roblox_settings_records: dict[str, dict] = {}
         self._roblox_settings_pending: dict[str, str] = {}
         self._roblox_settings_file_hash = ""
@@ -1160,31 +962,26 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._tray_detached_states: dict[int, str] = {}
         self._shutdown_cleanup_done = False
         self._browser_home_stop = threading.Event()
-        self._admin_restart_pending = False
         self._page_hosts: dict[int, _DetachablePageHost] = {}
         self._detached_windows: dict[int, _DetachedPageWindow] = {}
         self._page_names = {
             0: "Accounts",
             1: "Auto-Rejoin",
-            2: "Anti AFK",
-            3: "Multi Roblox",
             4: "Settings",
             5: "Console",
+            # 2 and 3 were Anti AFK and Multi Roblox, 8 was Headless Manager (removed)
             # 6 was Donations, it now lives in Settings
             # 7 is the encryption setup panel, which is not a detachable page
-            8: "Headless Manager",
         }
-        self._window_grid_hotkey_registered = False
-        self._window_grid_hotkey_hwnd = 0
         self._diagnostics_heartbeat = QTimer(self)
         self._diagnostics_heartbeat.setInterval(5000)
         self._diagnostics_heartbeat.timeout.connect(diagnostics.pulse_ui)
         self._diagnostics_heartbeat.start()
 
         for candidate in [
-            os.path.join(get_data_dir(), "icon.ico"),
+            os.path.join(get_data_dir(), "icon.png"),
             icon_path,
-            get_resource_path("assets", "icon.ico"),
+            get_resource_path("assets", "icon.png"),
         ]:
             if candidate and os.path.exists(candidate):
                 self._icon_path = candidate
@@ -1206,26 +1003,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._bridge.launch_done.connect(self._on_launch_and_refresh)
         self._bridge.avatar_ready.connect(self._on_avatar_ready)
         self._bridge.rejoin_status.connect(self._on_rejoin_status)
-        self._bridge.afk_tooltip.connect(self._on_afk_tooltip_signal)
-        self._bridge.mr_download_done.connect(self._update_mr_h64_status)
-        self._bridge.shortcut_toggle_done.connect(self._on_shortcut_toggle_done)
-        self._bridge.chromium_progress.connect(self._on_chromium_progress)
-        self._bridge.chromium_done.connect(self._on_chromium_done)
-        self._bridge.chromium_status.connect(self._on_chromium_status)
-        self._bridge.roblox_download_progress.connect(self._on_roblox_download_progress)
-        self._bridge.roblox_download_done.connect(self._on_roblox_download_done)
         self._bridge.presence_update.connect(self._on_presence_update)
         self._bridge.plus_status_done.connect(self._on_plus_status_done)
         self._bridge.cookie_validated.connect(self._on_cookie_validated)
         self._bridge.cookie_check_done.connect(self._on_cookie_check_done)
         self._bridge.console_wakeup.connect(self._drain_console_queue)
         diagnostics.set_console_wakeup(self._bridge.console_wakeup.emit)
-        self._bridge.update_available.connect(self._on_update_available)
-        self._bridge.update_check_finished.connect(self._on_update_check_finished)
         self._bridge.join_place_resolved.connect(self._on_join_place_resolved)
         self._bridge.recent_game_saved.connect(self._refresh_recent_games)
-        self._bridge.headless_update.connect(self._on_headless_update)
-        self._bridge.headless_avatar_ready.connect(self._on_headless_avatar_ready)
         self._bridge.roblox_settings_loaded.connect(self._on_roblox_settings_loaded)
         self._bridge.roblox_settings_applied.connect(self._on_roblox_settings_applied)
         self._bridge.roblox_settings_auto_applied.connect(
@@ -1243,9 +1028,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._activity_snapshot: dict[str, dict] = {}
         self._activity_widgets: dict[str, QWidget] = {}
         self._activity_labels: dict[str, tuple[QLabel, QLabel]] = {}
-
-        # Roblox Window Renamer
-        self._window_renamer: window_renamer_mod.RobloxWindowRenamer | None = None
 
         # Cookie Validator
         self._cv_mod = cookie_validator_mod
@@ -1267,9 +1049,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._ar_workers: dict[str, ar.AutoRejoinWorker] = {} # {username: worker}
         self._ar_statuses: dict[str, str] = {}
         self._ar_list: QListWidget | None = None
-        self._headless_manager: headless_manager_mod.HeadlessManager | None = None
-        self._headless_latest_rows: list[dict] = []
-        self._headless_avatar_labels: dict[str, QLabel] = {}
 
         # WebSocket server
         self._ws_server: ws_mod.WebSocketServer | None = ws_mod.WebSocketServer(
@@ -1327,40 +1106,16 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
             self.show()
 
-        if S.get("optimize_roblox_ram", False):
-            self._start_ram_boost()
-
-        if S.get("rename_roblox_windows", False):
-            self._start_rename_windows()
-
         if S.get("presence_indicator", False):
             self._start_presence_scanner()
 
-        if S.get("roblox_installer_fix", False):
-            try:
-                RobloxAPI.quarantine_installers()
-            except Exception as e:
-                print(f"[ERROR] Failed to quarantine installers: {e}")
-
         if S.get("websocket_enabled") and S.get("developer_mode"):
             self._ws_server.start()
-
-        if S.get("headless_manager_enabled", False):
-            self._start_headless_manager()
-
-        if S.get("window_grid_enabled", False):
-            QTimer.singleShot(
-                0,
-                lambda: self._apply_window_grid_hotkey(show_error=False),
-            )
 
         if roblox_settings_mod.has_startup_customizations():
             QTimer.singleShot(0, self._start_roblox_auto_apply)
 
         QTimer.singleShot(2500, self._start_cookie_validator)
-        QTimer.singleShot(500, self._start_update_check)
-        if S.get("browser_type", "chrome") == "chromium":
-            QTimer.singleShot(1500, self._start_chromium_status_check)
         self._theme_manager = theme_runtime.get_manager()
         self._theme_manager.register(self)
         self._theme_manager.failed.connect(self._on_theme_failed)
@@ -1387,11 +1142,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         outer.addWidget(self._build_title_bar())
 
         self._page_stack = QStackedWidget()
-        self._built_pages = {0, 1, 2, 3, 7}
+        self._built_pages = {0, 1, 7}
         self._lazy_page_builders = {
             4: self._build_settings_panel,
             5: self._build_console_panel,
-            8: self._build_headless_panel,
         }
 
         for index, page_name in self._page_names.items():
@@ -1414,8 +1168,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         self._page_hosts[0].set_page(_accounts_page)
         self._page_hosts[1].set_page(self._build_auto_rejoin_panel())
-        self._page_hosts[2].set_page(self._build_anti_afk_panel())
-        self._page_hosts[3].set_page(self._build_multi_roblox_panel())
         self._setup_panel = self._build_setup_panel()
         self._page_stack.addWidget(self._setup_panel)
 
@@ -1431,8 +1183,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _show_page(self, index: int) -> None:
         self._ensure_page_built(index)
-        if index == 8 and hasattr(self, "_headless_list"):
-            self._refresh_headless_list(self._headless_latest_rows)
         host = self._page_hosts[index]
         changed = self._page_stack.currentWidget() is not host
         self._page_stack.setCurrentWidget(host)
@@ -1449,12 +1199,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 self._page_hosts[index].set_page(page)
                 self._built_pages.add(index)
                 if index == 4:
-                    self._start_chromium_status_check()
                     self._load_roblox_settings(show_error=False)
                 elif index == 5:
                     self._drain_console_queue()
-                elif index == 8:
-                    self._refresh_headless_list(self._headless_latest_rows)
 
     def _show_page_context_menu(self, index: int, global_pos: QPoint) -> None:
         menu = QMenu(self)
@@ -1762,15 +1509,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     _NAV_PAGES = {
         "Accounts": 0,
         "Auto-Rejoin": 1,
-        "Anti AFK": 2,
-        "Multi Roblox": 3,
-        "Headless Manager": 8,
         "Settings": 4,
         "Console": 5,
     }
     _NAV_ICONS = {
-        "Accounts": "accounts", "Auto-Rejoin": "refresh", "Anti AFK": "clock",
-        "Multi Roblox": "windows", "Headless Manager": "eye-off",
+        "Accounts": "accounts", "Auto-Rejoin": "refresh",
         "Settings": "sliders", "Console": "terminal",
     }
 
@@ -2251,718 +1994,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         lay.addLayout(bottom)
         return panel
 
-    def _build_headless_panel(self) -> QFrame: # Headless Manager
-        panel = QFrame()
-        panel.setObjectName("centerPanel")
-
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
-
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 0)
-        ttl = QLabel("Headless Manager")
-        ttl.setObjectName("sectionTitle")
-        hdr.addWidget(ttl)
-        hdr.addStretch(1)
-        hint = QLabel("Right-click for actions")
-        theme_runtime.bind_style(hint, f'color: {theme_styles.MUTED}; font-size: 9px;')
-        hdr.addWidget(hint)
-        lay.addLayout(hdr)
-
-        desc = QLabel(
-            "Hide Roblox windows while the clients keep running. "
-            "Auto Hide accounts are hidden every time they open, even after Auto-Rejoin."
-        )
-        desc.setWordWrap(True)
-        theme_runtime.bind_style(desc, f'color: {theme_styles.MUTED}; font-size: 11px;')
-        lay.addWidget(desc)
-
-        S = actions.load_ui_settings()
-        self._headless_enable_chk = QCheckBox("Enable Headless Manager")
-        self._headless_enable_chk.setChecked(bool(S.get("headless_manager_enabled", False)))
-        self._headless_enable_chk.setToolTip(
-            "Scan for running Roblox clients so their windows can be hidden or shown.\n"
-            "Turning it off shows every hidden window again."
-        )
-        self._headless_enable_chk.toggled.connect(self._on_headless_enable_toggled)
-        lay.addWidget(self._headless_enable_chk)
-
-        self._headless_list = QListWidget()
-        self._headless_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._headless_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._headless_list.customContextMenuRequested.connect(self._headless_on_context_menu)
-        lay.addWidget(self._headless_list, 1)
-
-        bottom = QHBoxLayout()
-        bottom.setContentsMargins(0, 0, 0, 0)
-        bottom.setSpacing(6)
-        add_btn = QPushButton("Add Auto Hide Account")
-        add_btn.setToolTip("Choose saved accounts whose windows are hidden every time they open")
-        theme_runtime.bind_style(add_btn, f'QPushButton {{ text-align: center; color: {theme_styles.TEXT}; }}')
-        add_btn.clicked.connect(self._headless_on_add_auto_hide)
-        bottom.addWidget(add_btn, 1)
-        bottom.addSpacing(10)
-        interval_lbl = QLabel("Scan Interval")
-        interval_tip = (
-            "How often the Headless Manager looks for new Roblox windows.\n"
-            "A longer interval uses less CPU but notices new clients later."
-        )
-        interval_lbl.setToolTip(interval_tip)
-        bottom.addWidget(interval_lbl)
-        self._headless_interval_spin = QSpinBox()
-        self._headless_interval_spin.setRange(
-            int(headless_manager_mod.SCAN_INTERVAL_MIN),
-            int(headless_manager_mod.SCAN_INTERVAL_MAX),
-        )
-        self._headless_interval_spin.setValue(round(headless_manager_mod.get_scan_interval(S)))
-        self._headless_interval_spin.setSuffix(" s")
-        self._headless_interval_spin.setFixedWidth(80)
-        self._headless_interval_spin.setToolTip(interval_tip)
-        self._headless_interval_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self._headless_interval_spin.valueChanged.connect(self._on_sett_headless_interval)
-        bottom.addWidget(self._headless_interval_spin)
-        lay.addLayout(bottom)
-        return panel
-
-    def _build_anti_afk_panel(self) -> QFrame:
-        panel = QFrame()
-        panel.setObjectName("centerPanel")
-
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
-
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 0)
-        ttl = QLabel("Anti-AFK")
-        ttl.setObjectName("sectionTitle")
-        hdr.addWidget(ttl)
-        hdr.addStretch(1)
-        self._afk_status_lbl = QLabel("Status: Stopped")
-        theme_runtime.bind_style(self._afk_status_lbl, f'color: {theme_styles.MUTED}; font-size: 11px;')
-        hdr.addWidget(self._afk_status_lbl)
-        lay.addLayout(hdr)
-
-        desc = QLabel(
-            "Automatically sends key presses to all Roblox windows at set intervals to prevent AFK kicks."
-        )
-        desc.setWordWrap(True)
-        theme_runtime.bind_style(desc, f'color: {theme_styles.MUTED}; font-size: 10px;')
-        lay.addWidget(desc)
-
-        # Enable checkbox
-        self._afk_enabled_chk = QCheckBox("Enable Anti-AFK")
-        theme_runtime.bind_style(self._afk_enabled_chk, f'QCheckBox {{ color: {theme_styles.TEXT}; font-size: 12px; font-weight: 700; }}')
-        self._afk_enabled_chk.stateChanged.connect(self._on_afk_enabled_changed)
-        lay.addWidget(self._afk_enabled_chk)
-
-        debug_row = QHBoxLayout()
-        debug_row.setContentsMargins(0, 0, 0, 0)
-        self._afk_debug_btn = QPushButton("Trigger Anti-AFK Now")
-        self._afk_debug_btn.setFixedHeight(26)
-        theme_runtime.bind_style(self._afk_debug_btn, f"""
-            QPushButton {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; color: {theme_styles.TEXT}; padding: 4px 12px; border-radius: 0; }}
-            QPushButton:hover {{ background: {theme_styles.SELECT}; }}
-            QPushButton:disabled {{ color: {theme_styles.MUTED}; }}
-            """)
-        self._afk_debug_btn.clicked.connect(self._on_afk_debug_trigger)
-        debug_row.addWidget(self._afk_debug_btn)
-        debug_row.addStretch(1)
-        lay.addLayout(debug_row)
-
-        # Settings form
-        form = QVBoxLayout()
-        form.setContentsMargins(0, 8, 0, 0)
-        form.setSpacing(10)
-
-        # Action Key row
-        row_key = QHBoxLayout()
-        row_key.setSpacing(8)
-        lbl_key = QLabel("Action Key:")
-        theme_runtime.bind_style(lbl_key, f'color: {theme_styles.MUTED}; font-size: 11px; min-width: 80px;')
-        row_key.addWidget(lbl_key)
-
-        self._afk_key_btn = QPushButton("W")
-        self._afk_key_btn.setFixedWidth(100)
-        self._afk_key_btn.setFixedHeight(24)
-        self._afk_key_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        theme_runtime.bind_style(self._afk_key_btn, f"""
-            QPushButton {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; color: {theme_styles.TEXT}; font-size: 11px; font-weight: 700; min-height: 24px; border-radius: 3px; }}
-            QPushButton:hover {{ background: {theme_styles.SELECT}; }}
-            QPushButton:focus {{ border: 1px solid {theme_styles.FG_ACCENT}; }}
-            """)
-        self._afk_key_btn.clicked.connect(self._on_afk_record_key)
-        row_key.addWidget(self._afk_key_btn)
-
-        self._afk_key_hint = QLabel("Click to record")
-        theme_runtime.bind_style(self._afk_key_hint, f'color: {theme_styles.NOTE}; font-size: 10px;')
-        self._afk_key_hint.hide()
-        row_key.addWidget(self._afk_key_hint)
-        row_key.addStretch(1)
-        form.addLayout(row_key)
-
-        # Press Count row
-        row_press = QHBoxLayout()
-        row_press.setSpacing(8)
-        lbl_press = QLabel("Press Count:")
-        theme_runtime.bind_style(lbl_press, f'color: {theme_styles.MUTED}; font-size: 11px; min-width: 80px;')
-        row_press.addWidget(lbl_press)
-        self._afk_press_spin = QSpinBox()
-        self._afk_press_spin.setRange(1, 10)
-        self._afk_press_spin.setValue(1)
-        self._afk_press_spin.setFixedWidth(60)
-        theme_runtime.bind_style(self._afk_press_spin, f"""
-            QSpinBox {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; color: {theme_styles.TEXT}; padding: 4px; border-radius: 3px; }}
-            QSpinBox::up-button, QSpinBox::down-button {{ width: 0; height: 0; border: 0; }}
-            """)
-        self._afk_press_spin.valueChanged.connect(self._on_afk_setting_changed)
-        row_press.addWidget(self._afk_press_spin)
-        row_press.addStretch(1)
-        form.addLayout(row_press)
-
-        # Interval row
-        row_interval = QHBoxLayout()
-        row_interval.setSpacing(8)
-        lbl_interval = QLabel("Interval (min):")
-        theme_runtime.bind_style(lbl_interval, f'color: {theme_styles.MUTED}; font-size: 11px; min-width: 80px;')
-        row_interval.addWidget(lbl_interval)
-        self._afk_interval_spin = QSpinBox()
-        self._afk_interval_spin.setRange(1, 120)
-        self._afk_interval_spin.setValue(10)
-        self._afk_interval_spin.setFixedWidth(60)
-        theme_runtime.bind_style(self._afk_interval_spin, f"""
-            QSpinBox {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; color: {theme_styles.TEXT}; padding: 4px; border-radius: 3px; }}
-            QSpinBox::up-button, QSpinBox::down-button {{ width: 0; height: 0; border: 0; }}
-            """)
-        self._afk_interval_spin.valueChanged.connect(self._on_afk_setting_changed)
-        row_interval.addWidget(self._afk_interval_spin)
-        row_interval.addStretch(1)
-        form.addLayout(row_interval)
-
-        # Tooltip checkbox
-        self._afk_tooltip_chk = QCheckBox("Show countdown tooltip")
-        self._afk_tooltip_chk.setChecked(True)
-        theme_runtime.bind_style(self._afk_tooltip_chk, f'QCheckBox {{ color: {theme_styles.MUTED}; font-size: 11px; }}')
-        self._afk_tooltip_chk.stateChanged.connect(self._on_afk_setting_changed)
-        form.addWidget(self._afk_tooltip_chk)
-
-        tooltip_preview_row = QHBoxLayout()
-        tooltip_preview_row.setContentsMargins(0, 0, 0, 0)
-        self._afk_tooltip_preview_btn = QPushButton("Show Tooltip")
-        self._afk_tooltip_preview_btn.setFixedHeight(26)
-        theme_runtime.bind_style(self._afk_tooltip_preview_btn, f"""
-            QPushButton {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; color: {theme_styles.TEXT}; padding: 4px 12px; border-radius: 0; }}
-            QPushButton:hover {{ background: {theme_styles.SELECT}; }}
-            """)
-        self._afk_tooltip_preview_btn.clicked.connect(
-            self._on_afk_tooltip_preview
-        )
-        tooltip_preview_row.addWidget(self._afk_tooltip_preview_btn)
-        tooltip_preview_row.addStretch(1)
-        form.addLayout(tooltip_preview_row)
-
-        tooltip_size_row = QHBoxLayout()
-        tooltip_size_row.setSpacing(8)
-        tooltip_size_label = QLabel("Tooltip Size (%):")
-        theme_runtime.bind_style(tooltip_size_label, f'color: {theme_styles.MUTED}; font-size: 11px; min-width: 80px;')
-        tooltip_size_row.addWidget(tooltip_size_label)
-        self._afk_tooltip_size_spin = QSpinBox()
-        self._afk_tooltip_size_spin.setRange(50, 200)
-        self._afk_tooltip_size_spin.setSingleStep(10)
-        self._afk_tooltip_size_spin.setValue(100)
-        self._afk_tooltip_size_spin.setFixedWidth(60)
-        theme_runtime.bind_style(self._afk_tooltip_size_spin, f"""
-            QSpinBox {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; color: {theme_styles.TEXT}; padding: 4px; border-radius: 0; }}
-            QSpinBox::up-button, QSpinBox::down-button {{ width: 0; height: 0; border: 0; }}
-            """)
-        self._afk_tooltip_size_spin.valueChanged.connect(
-            self._on_afk_tooltip_size_changed
-        )
-        tooltip_size_row.addWidget(self._afk_tooltip_size_spin)
-        tooltip_size_row.addStretch(1)
-        form.addLayout(tooltip_size_row)
-
-        lay.addLayout(form)
-        lay.addStretch(1)
-
-        self._load_afk_settings()
-
-        # Install event filter for key recording
-        self._key_grab_active = False
-        self._afk_key_btn.installEventFilter(self)
-
-        self._afk_tooltip = _FloatingTooltip()
-        self._afk_tooltip.set_size_percent(self._afk_tooltip_size)
-        self._afk_tooltip.hide()
-        self._afk_tooltip_preview_visible = False
-
-        actions.set_afk_tooltip_callback(self._on_afk_tooltip_emit)
-
-        return panel
-
-    def _load_afk_settings(self):
-        saved = actions.load_ui_settings()
-        self._afk_key = saved.get("anti_afk_key", "w")
-        self._afk_press_count = saved.get("anti_afk_press_count", 1)
-        self._afk_interval = saved.get("anti_afk_interval", 10)
-        self._afk_tooltip_enabled = saved.get("anti_afk_tooltip_enabled", True)
-        self._afk_tooltip_size = saved.get("anti_afk_tooltip_size", 100)
-        self._afk_enabled = saved.get("anti_afk_enabled", False)
-
-        self._afk_key_btn.setText(self._afk_key.upper())
-        self._afk_press_spin.setValue(int(self._afk_press_count))
-        self._afk_interval_spin.setValue(int(self._afk_interval))
-        self._afk_tooltip_chk.setChecked(bool(self._afk_tooltip_enabled))
-        self._afk_tooltip_size_spin.setValue(
-            max(50, min(200, int(self._afk_tooltip_size)))
-        )
-        self._afk_enabled_chk.setChecked(bool(self._afk_enabled))
-        self._update_afk_status()
-
-    def _on_afk_setting_changed(self):
-        self._afk_key = self._afk_key_btn.text().lower()
-        self._afk_press_count = self._afk_press_spin.value()
-        self._afk_interval = self._afk_interval_spin.value()
-        self._afk_tooltip_enabled = self._afk_tooltip_chk.isChecked()
-        self._save_afk_settings()
-        if (
-            getattr(self, "_afk_enabled", False)
-            and self._afk_enabled_chk.isChecked()
-        ):
-            actions.start_anti_afk(
-                self._afk_key,
-                self._afk_press_count,
-                self._afk_interval,
-                self._afk_tooltip_enabled,
-            )
-
-    def _on_afk_record_key(self):
-        self._afk_key_btn.setText("...")
-        self._afk_key_hint.show()
-        self._afk_key_btn.setFocus()
-        self._key_grab_active = True
-
-    def _on_afk_debug_trigger(self):
-        actions.trigger_anti_afk()
-
-    def _show_afk_tooltip_preview(self):
-        cursor = QCursor.pos()
-        self._afk_tooltip.show_message(
-            "Anti-AFK Maintenance in 30s",
-            cursor.x(),
-            cursor.y(),
-        )
-
-    def _on_afk_tooltip_preview(self):
-        self._afk_tooltip_preview_visible = not self._afk_tooltip_preview_visible
-        if self._afk_tooltip_preview_visible:
-            self._afk_tooltip_preview_btn.setText("Hide Tooltip")
-            self._show_afk_tooltip_preview()
-        else:
-            self._afk_tooltip_preview_btn.setText("Show Tooltip")
-            self._afk_tooltip.hide()
-
-    def _on_afk_tooltip_size_changed(self, value):
-        self._afk_tooltip_size = int(value)
-        actions.save_ui_setting("anti_afk_tooltip_size", self._afk_tooltip_size)
-        if hasattr(self, "_afk_tooltip"):
-            self._afk_tooltip.set_size_percent(self._afk_tooltip_size)
-            if getattr(self, "_afk_tooltip_preview_visible", False):
-                self._show_afk_tooltip_preview()
-
-    def _on_afk_tooltip_emit(self, message, x, y):
-        self._bridge.afk_tooltip.emit(message, x, y)
-
-    def _on_afk_tooltip_signal(self, message, x, y):
-        if message is None:
-            if self._afk_tooltip_preview_visible:
-                self._show_afk_tooltip_preview()
-            else:
-                self._afk_tooltip.hide()
-        else:
-            self._afk_tooltip.show_message(message, x, y)
-
-    def eventFilter(self, obj, event): # Handle key recording via event filter on the key button
-        if obj == self._afk_key_btn and self._key_grab_active:
-            if event.type() == event.Type.KeyPress:
-                key_code = event.key()
-                modifiers = event.modifiers()
-
-                if key_code == Qt.Key_Escape:
-                    self._key_grab_active = False
-                    self._afk_key_hint.hide()
-                    self._afk_key_btn.setText(self._afk_key.upper())
-                    return True
-
-                key_text = ""
-
-                char_text = event.text().upper()
-                if char_text and len(char_text) == 1 and char_text.isalpha():
-                    key_text = char_text
-                elif char_text and len(char_text) == 1 and char_text.isdigit():
-                    key_text = char_text
-
-                if not key_text:
-                    key_map = {
-                        Qt.Key_Space: "SPACE",
-                        Qt.Key_Tab: "TAB",
-                        Qt.Key_Backspace: "BACKSPACE",
-                        Qt.Key_Return: "ENTER",
-                        Qt.Key_Enter: "NUMPADENTER",
-                        Qt.Key_Delete: "DELETE",
-                        Qt.Key_Insert: "INSERT",
-                        Qt.Key_Home: "HOME",
-                        Qt.Key_End: "END",
-                        Qt.Key_PageUp: "PGUP",
-                        Qt.Key_PageDown: "PGDOWN",
-                        Qt.Key_Down: "DOWN",
-                        Qt.Key_Left: "LEFT",
-                        Qt.Key_Right: "RIGHT",
-                        Qt.Key_Up: "UP",
-
-                        Qt.Key_F1: "F1", Qt.Key_F2: "F2", Qt.Key_F3: "F3",
-                        Qt.Key_F4: "F4", Qt.Key_F5: "F5", Qt.Key_F6: "F6",
-                        Qt.Key_F7: "F7", Qt.Key_F8: "F8", Qt.Key_F9: "F9",
-                        Qt.Key_F10: "F10", Qt.Key_F11: "F11", Qt.Key_F12: "F12",
-
-                        Qt.Key_Shift: "SHIFT",
-                        Qt.Key_Control: "CTRL",
-                        Qt.Key_Alt: "ALT",
-                        Qt.Key_Meta: "WIN",
-                        Qt.Key_AltGr: "ALTGR",
-
-                        Qt.Key_CapsLock: "CAPSLOCK",
-                        Qt.Key_NumLock: "NUMLOCK",
-                        Qt.Key_ScrollLock: "SCROLLLOCK",
-
-                        Qt.Key_Minus: "-",
-                        Qt.Key_Equal: "=",
-                        Qt.Key_BracketLeft: "[",
-                        Qt.Key_BracketRight: "]",
-                        Qt.Key_Backslash: "\\",
-                        Qt.Key_Semicolon: ";",
-                        Qt.Key_QuoteLeft: "'",
-                        Qt.Key_Comma: ",",
-                        Qt.Key_Period: ".",
-                        Qt.Key_Slash: "/",
-                        Qt.Key_QuoteLeft: "`",
-
-                        Qt.Key_A: "A", Qt.Key_B: "B", Qt.Key_C: "C",
-                        Qt.Key_D: "D", Qt.Key_E: "E", Qt.Key_F: "F",
-                        Qt.Key_G: "G", Qt.Key_H: "H", Qt.Key_I: "I",
-                        Qt.Key_J: "J", Qt.Key_K: "K", Qt.Key_L: "L",
-                        Qt.Key_M: "M", Qt.Key_N: "N", Qt.Key_O: "O",
-                        Qt.Key_P: "P", Qt.Key_Q: "Q", Qt.Key_R: "R",
-                        Qt.Key_S: "S", Qt.Key_T: "T", Qt.Key_U: "U",
-                        Qt.Key_V: "V", Qt.Key_W: "W", Qt.Key_X: "X",
-                        Qt.Key_Y: "Y", Qt.Key_Z: "Z",
-                        Qt.Key_0: "0", Qt.Key_1: "1", Qt.Key_2: "2",
-                        Qt.Key_3: "3", Qt.Key_4: "4", Qt.Key_5: "5",
-                        Qt.Key_6: "6", Qt.Key_7: "7", Qt.Key_8: "8",
-                        Qt.Key_9: "9",
-                    }
-                    key_text = key_map.get(key_code, "")
-
-                    if not key_text and Qt.Key_0 <= key_code <= Qt.Key_9:
-                        if modifiers & Qt.KeyboardModifier.KeypadModifier:
-                            key_text = f"NUMPAD{chr(key_code)}"
-
-                if key_text:
-                    self._afk_key = key_text.lower()
-                    self._afk_key_btn.setText(key_text)
-                    self._afk_key_hint.hide()
-                    self._key_grab_active = False
-                    self._on_afk_setting_changed()
-                else:
-                    self._key_grab_active = False
-                    self._afk_key_hint.hide()
-                    self._afk_key_btn.setText(self._afk_key.upper())
-                return True
-
-            elif event.type() == QEvent.MouseButtonPress:
-                button = event.button()
-
-                mouse_map = {
-                    Qt.LeftButton: "LMB",
-                    Qt.RightButton: "RMB",
-                    Qt.MiddleButton: "MMB",
-                    Qt.BackButton: "MBACK",
-                    Qt.ForwardButton: "MFWD",
-                }
-
-                key_text = mouse_map.get(button)
-
-                if key_text:
-                    self._afk_key = key_text.lower()
-                    self._afk_key_btn.setText(key_text)
-                    self._afk_key_hint.hide()
-                    self._key_grab_active = False
-                    self._on_afk_setting_changed()
-                return True
-        return super().eventFilter(obj, event)
-
-    def _on_afk_enabled_changed(self, state):
-        self._afk_enabled = (state == Qt.CheckState.Checked.value)
-        self._save_afk_settings()
-        self._update_afk_status()
-        if self._afk_enabled:
-            actions.start_anti_afk(
-                self._afk_key,
-                self._afk_press_count,
-                self._afk_interval,
-                self._afk_tooltip_enabled,
-            )
-        else:
-            actions.stop_anti_afk()
-
-    def _update_afk_status(self):
-        status = "Running" if self._afk_enabled else "Stopped"
-        color = self._AR_ACTIVE_COLOR if self._afk_enabled else self._AR_INACTIVE_COLOR
-        self._afk_status_lbl.setText(f"Status: {status}")
-        theme_runtime.bind_style(self._afk_status_lbl, f'color: {color}; font-size: 11px;')
-        self._afk_debug_btn.setEnabled(self._afk_enabled)
-
-    def _save_afk_settings(self):
-        actions.save_ui_setting("anti_afk_key", self._afk_key)
-        actions.save_ui_setting("anti_afk_press_count", self._afk_press_count)
-        actions.save_ui_setting("anti_afk_interval", self._afk_interval)
-        actions.save_ui_setting("anti_afk_tooltip_enabled", self._afk_tooltip_enabled)
-        actions.save_ui_setting("anti_afk_tooltip_size", self._afk_tooltip_size)
-        actions.save_ui_setting("anti_afk_enabled", self._afk_enabled)
-
-    def _build_multi_roblox_panel(self) -> QFrame: # Multi Roblox
-        panel = QFrame()
-        panel.setObjectName("centerPanel")
-
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
-
-        # Header
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 0)
-        ttl = QLabel("Multi Roblox")
-        ttl.setObjectName("sectionTitle")
-        hdr.addWidget(ttl)
-        hdr.addStretch(1)
-        self._mr_status_lbl = QLabel("Status: Disabled")
-        theme_runtime.bind_style(self._mr_status_lbl, 'color: @RAM_ERROR@; font-size: 11px;')
-        hdr.addWidget(self._mr_status_lbl)
-        lay.addLayout(hdr)
-
-        desc = QLabel(
-            "Allows multiple Roblox instances to run simultaneously. "
-            "Choose Default (mutex) or Handle64 (Sysinternals) method."
-        )
-        desc.setWordWrap(True)
-        theme_runtime.bind_style(desc, f'color: {theme_styles.MUTED}; font-size: 10px;')
-        lay.addWidget(desc)
-
-        # Enable checkbox
-        self._mr_enabled_chk = QCheckBox("Enable Multi Roblox")
-        theme_runtime.bind_style(self._mr_enabled_chk, f'QCheckBox {{ color: {theme_styles.TEXT}; font-size: 12px; font-weight: 700; }}')
-        self._mr_enabled_chk.stateChanged.connect(self._on_mr_enabled_changed)
-        lay.addWidget(self._mr_enabled_chk)
-
-        # Settings form
-        form = QVBoxLayout()
-        form.setContentsMargins(0, 8, 0, 0)
-        form.setSpacing(10)
-
-        # Method row
-        row_method = QHBoxLayout()
-        row_method.setSpacing(8)
-        lbl_method = QLabel("Method:")
-        theme_runtime.bind_style(lbl_method, f'color: {theme_styles.MUTED}; font-size: 11px; min-width: 80px;')
-        row_method.addWidget(lbl_method)
-
-        self._mr_default_radio = QRadioButton("App Clone / Sandbox")
-        theme_runtime.bind_style(self._mr_default_radio, f'QRadioButton {{ color: {theme_styles.TEXT}; font-size: 11px; }}')
-        self._mr_default_radio.setToolTip(
-            "Uses a Windows mutex (ROBLOX_singletonEvent) to allow multiple\n"
-            "Roblox instances. Works without administrator rights.\n"
-            "Also applies the Error 773 (cookie lock) fix automatically."
-        )
-        self._mr_default_radio.toggled.connect(self._on_mr_method_changed)
-        row_method.addWidget(self._mr_default_radio)
-
-        self._mr_handle64_radio = QRadioButton("Isolated Profile")
-        theme_runtime.bind_style(self._mr_handle64_radio, f'QRadioButton {{ color: {theme_styles.TEXT}; font-size: 11px; }}')
-        self._mr_handle64_radio.setToolTip(
-            "Uses handle64.exe (Sysinternals) to close the singleton handle\n"
-            "in each Roblox process as it launches. More reliable but\n"
-            "REQUIRES administrator privileges and handle64.exe to be present."
-        )
-        self._mr_handle64_radio.toggled.connect(self._on_mr_method_changed)
-        row_method.addWidget(self._mr_handle64_radio)
-        row_method.addStretch(1)
-        form.addLayout(row_method)
-
-        # Handle64 status row
-        row_h64 = QHBoxLayout()
-        row_h64.setSpacing(8)
-        lbl_h64 = QLabel("Handle64:")
-        theme_runtime.bind_style(lbl_h64, f'color: {theme_styles.MUTED}; font-size: 11px; min-width: 80px;')
-        row_h64.addWidget(lbl_h64)
-
-        self._mr_h64_status_lbl = QLabel()
-        theme_runtime.bind_style(self._mr_h64_status_lbl, f'color: {theme_styles.MUTED}; font-size: 10px;')
-        row_h64.addWidget(self._mr_h64_status_lbl)
-
-        self._mr_dl_btn = QPushButton("Prepare Sandbox")
-        self._mr_dl_btn.setToolTip(
-            "Downloads handle64.exe from Sysinternals (Microsoft)\n"
-            "and saves it to the AccountManagerData folder."
-        )
-        self._mr_dl_btn.setFixedHeight(24)
-        theme_runtime.bind_style(self._mr_dl_btn, f"""
-            QPushButton {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; padding: 2px 8px; font-size: 11px; color: {theme_styles.TEXT}; border-radius: 3px; }}
-            QPushButton:hover {{ background: {theme_styles.SELECT}; }}
-            QPushButton:disabled {{ color: {theme_styles.MUTED}; }}
-            """)
-        self._mr_dl_btn.clicked.connect(self._on_mr_download_handle64)
-        row_h64.addWidget(self._mr_dl_btn)
-        row_h64.addStretch(1)
-        form.addLayout(row_h64)
-
-        lay.addLayout(form)
-        lay.addStretch(1)
-
-        # Load saved state
-        self._load_mr_settings()
-        return panel
-
-    def _is_admin(self) -> bool:
-        try:
-            return bool(ctypes.windll.shell32.IsUserAnAdmin())
-        except Exception:
-            return False
-
-    def _load_mr_settings(self):
-        saved = actions.load_ui_settings()
-        self._mr_method = saved.get("multi_roblox_method", "default")
-        self._mr_enabled = saved.get("multi_roblox_enabled", False)
-
-        handle64_available = bool(actions.find_handle64())
-        self._mr_handle64_radio.setEnabled(handle64_available)
-
-        self._mr_handle64_radio.blockSignals(True)
-        self._mr_default_radio.blockSignals(True)
-        if self._mr_method == "handle64" and handle64_available:
-            self._mr_handle64_radio.setChecked(True)
-        else:
-            if self._mr_method == "handle64" and not handle64_available:
-                self._mr_method = "default"
-                actions.save_ui_setting("multi_roblox_method", "default")
-            self._mr_default_radio.setChecked(True)
-        self._mr_handle64_radio.blockSignals(False)
-        self._mr_default_radio.blockSignals(False)
-
-        self._mr_enabled_chk.blockSignals(True)
-        self._mr_enabled_chk.setChecked(self._mr_enabled)
-        self._mr_enabled_chk.blockSignals(False)
-        self._update_mr_h64_status()
-        self._update_mr_status()
-
-    def _restore_multi_roblox(self) -> None:
-        # Called after the splash finishes and app.exec() starts.
-        if self._mr_enabled:
-            self._start_multi_roblox()
-
-    def _update_mr_h64_status(self):
-        path = actions.find_handle64()
-        if path:
-            self._mr_h64_status_lbl.setText("[handle64 found]")
-            theme_runtime.bind_style(self._mr_h64_status_lbl, 'color: @RAM_SUCCESS@; font-size: 10px;')
-            self._mr_handle64_radio.setEnabled(True)
-            self._mr_dl_btn.setText("Downloaded")
-            self._mr_dl_btn.setEnabled(False)
-        else:
-            self._mr_h64_status_lbl.setText("[native POSIX mode active]")
-            theme_runtime.bind_style(self._mr_h64_status_lbl, 'color: @RAM_ERROR@; font-size: 10px;')
-            self._mr_handle64_radio.setEnabled(False)
-            self._mr_dl_btn.setText("Prepare Sandbox")
-            self._mr_dl_btn.setEnabled(True)
-
-    def _on_mr_method_changed(self, checked: bool = False):
-        if not checked:
-            return
-        if self._mr_handle64_radio.isChecked():
-            if not self._is_admin():
-                self._mr_method = "handle64"
-                actions.save_ui_setting("multi_roblox_method", self._mr_method)
-                if self._mr_ask_restart_as_admin():
-                    return
-                self._mr_default_radio.blockSignals(True)
-                self._mr_handle64_radio.blockSignals(True)
-                self._mr_default_radio.setChecked(True)
-                self._mr_default_radio.blockSignals(False)
-                self._mr_handle64_radio.blockSignals(False)
-                self._mr_method = "default"
-                actions.save_ui_setting("multi_roblox_method", self._mr_method)
-                if self._mr_enabled:
-                    self._stop_multi_roblox()
-                    self._start_multi_roblox()
-                return
-            self._mr_method = "handle64"
-        else:
-            self._mr_method = "default"
-        actions.save_ui_setting("multi_roblox_method", self._mr_method)
-        if self._mr_enabled:
-            self._stop_multi_roblox()
-            self._start_multi_roblox()
-        else:
-            self._update_mr_status()
-
-    def _on_mr_enabled_changed(self, state):
-        try:
-            self._mr_enabled = (state == Qt.CheckState.Checked.value)
-            actions.save_ui_setting("multi_roblox_enabled", self._mr_enabled)
-
-            if self._mr_enabled:
-                QTimer.singleShot(0, self._start_multi_roblox)
-            else:
-                self._stop_multi_roblox()
-
-            self._update_mr_status()
-
-        except Exception as e:
-            print(f"Error in _on_mr_enabled_changed: {e}")
-
-    def _start_multi_roblox(self):
-        if getattr(self, "_admin_restart_pending", False):
-            return
-        if actions.is_multi_roblox_running(self._mr_method):
-            self._update_mr_status()
-            return
-
-        if self._mr_method == "default":
-            roblox_running = actions.is_roblox_running()
-            if roblox_running:
-                reply = QMessageBox.question(
-                    self,
-                    "Multi Roblox",
-                    "Roblox is currently running.\n"
-                    "Multi Roblox (default) must be enabled before Roblox starts.\n"
-                    "Do you want to close all Roblox processes now?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-                )
-                if reply == QMessageBox.StandardButton.Yes:
-                    actions.kill_roblox()
-                    self._wait_for_roblox_exit(3.0, self._finish_start_multi_roblox)
-                    return
-                else:
-                    self._mr_enabled = False
-                    self._mr_enabled_chk.blockSignals(True)
-                    self._mr_enabled_chk.setChecked(False)
-                    self._mr_enabled_chk.blockSignals(False)
-                    actions.save_ui_setting("multi_roblox_enabled", False)
-                    self._update_mr_status()
-                    return
-
-        self._finish_start_multi_roblox()
-
     def _wait_for_roblox_exit(self, timeout: float, on_done) -> None:
         deadline = time.monotonic() + timeout
         timer = QTimer(self)
@@ -2977,124 +2008,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         timer.timeout.connect(_check)
         timer.start()
-
-    def _finish_start_multi_roblox(self) -> None:
-        ok, msg = actions.enable_multi_roblox(self._mr_method)
-        if not ok:
-            if msg == "NEEDS_ADMIN":
-                if self._mr_ask_restart_as_admin():
-                    return
-            elif msg == "ROBLOX_RUNNING":
-                QMessageBox.critical(
-                    self,
-                    "Multi Roblox",
-                    "Roblox is still running. Close all Roblox clients before enabling Multi Roblox.",
-                )
-            elif msg == "ROBLOX_LAUNCH_IN_PROGRESS":
-                QMessageBox.critical(
-                    self,
-                    "Multi Roblox",
-                    "A Roblox launch is still in progress. Wait for it to finish, "
-                    "then try enabling Multi Roblox again.",
-                )
-            elif msg == "HANDLE64_NOT_FOUND":
-                QMessageBox.critical(
-                    self,
-                    "Multi Roblox",
-                    "Handle64 was not found. Prepare Sandbox before enabling this mode.",
-                )
-            elif msg == "ROBLOX_COOKIES_LOCK_FAILED":
-                QMessageBox.critical(
-                    self,
-                    "Multi Roblox",
-                    "The shared Roblox login data could not be protected. "
-                    "Close all Roblox clients and try again. See the Console for details.",
-                )
-            elif msg == "HANDLE64_UNVERIFIED":
-                QMessageBox.critical(
-                    self,
-                    "Multi Roblox",
-                    "The Handle64 file is not signed by Microsoft, so it was not run "
-                    "with administrator rights. Delete it and download Handle64 again.",
-                )
-            elif msg == "MUTEX_CREATE_FAILED":
-                QMessageBox.critical(
-                    self,
-                    "Multi Roblox",
-                    "Windows could not create the Roblox singleton mutex. "
-                    "Check the console for the Windows error code.",
-                )
-            else:
-                QMessageBox.critical(
-                    self,
-                    "Multi Roblox",
-                    f"Multi Roblox could not be started.\n\n{msg}",
-                )
-            self._mr_enabled = False
-            self._mr_enabled_chk.blockSignals(True)
-            self._mr_enabled_chk.setChecked(False)
-            self._mr_enabled_chk.blockSignals(False)
-            actions.save_ui_setting("multi_roblox_enabled", False)
-            self._update_mr_status()
-        else:
-            self._update_mr_status()
-
-    def _mr_ask_restart_as_admin(self) -> bool:
-        if self._admin_restart_pending:
-            return True
-        reply = QMessageBox.question(
-            self,
-            "Administrator Required",
-            "The program is not running as administrator.\n\n"
-            "Handle64 mode requires administrator privileges.\n\n"
-            "Do you want to relaunch the app as administrator?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            try:
-                if getattr(sys, "frozen", False):
-                    arguments = sys.argv[1:]
-                else:
-                    arguments = [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
-                params = subprocess.list2cmdline([*arguments, "--data-dir", get_data_dir()])
-                launch = ctypes.windll.shell32.ShellExecuteW
-                launch.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
-                                   ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int]
-                launch.restype = ctypes.c_void_p
-                result = launch(int(self.winId()), "runas", sys.executable, params, os.getcwd(), 1)
-                if not result or result <= 32:
-                    raise OSError(f"Windows did not start the elevated app (code {result or 0}).")
-                self._admin_restart_pending = True
-                self.hide()
-                QApplication.quit()
-                return True
-            except Exception as e:
-                QMessageBox.critical(self, "Error", f"Failed to restart as administrator:\n{e}")
-        return False
-
-    def _stop_multi_roblox(self):
-        actions.disable_multi_roblox()
-        self._update_mr_status()
-
-    def _update_mr_status(self):
-        method_str = "Isolated Profile" if getattr(self, "_mr_method", "default") == "handle64" else "App Clone / Sandbox"
-        running = actions.is_multi_roblox_running(getattr(self, "_mr_method", "default"))
-        if running:
-            self._mr_status_lbl.setText(f"Status: Running ({method_str})")
-            theme_runtime.bind_style(self._mr_status_lbl, 'color: @RAM_SUCCESS@; font-size: 11px;')
-        else:
-            self._mr_status_lbl.setText("Status: Disabled")
-            theme_runtime.bind_style(self._mr_status_lbl, 'color: @RAM_ERROR@; font-size: 11px;')
-
-    def _on_mr_download_handle64(self):
-        self._mr_dl_btn.setText("Downloading...")
-        self._mr_dl_btn.setEnabled(False)
-
-        def _thread():
-            ok = actions.download_handle64()
-            self._bridge.mr_download_done.emit(ok)
-
-        threading.Thread(target=_thread, daemon=True).start()
 
     def _build_settings_panel(self) -> QFrame: # Settings panel
         panel = QFrame()
@@ -3210,7 +2123,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._sett_animations_chk = _chk(
             "ui_animations", "Smooth Animations",
             "Fade between pages and highlight buttons when you point at or click them.\n"
-            "Turned off automatically when Windows animations are off. Takes effect on the next start.",
+            "Takes effect on the next start.",
             default=True,
         )
         f.addWidget(self._sett_animations_chk)
@@ -3331,23 +2244,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         f.addLayout(import_browsers_row)
 
         f.addWidget(_sec("SYSTEM"))
-        self._sett_update_chk = _chk(
-            "check_updates_on_startup", "Check for Updates on Startup",
-            "Automatically check GitHub for a newer version when the app launches.\n"
-            "An update window will appear if a newer release is found.",
-        )
-        self._sett_update_chk.setChecked(
-            actions.load_ui_settings().get("check_updates_on_startup", True)
-        )
-        f.addWidget(self._sett_update_chk)
-
-        self._sett_update_now_btn = QPushButton("Check for Updates Now")
-        self._sett_update_now_btn.setToolTip(
-            "Look for a newer version on GitHub right now, including one you skipped."
-        )
-        self._sett_update_now_btn.clicked.connect(self._on_check_updates_now)
-        f.addWidget(self._sett_update_now_btn)
-
         log_retention_row = QHBoxLayout()
         log_retention_row.setContentsMargins(0, 0, 0, 0)
         log_retention_label = QLabel("Log Files to Keep")
@@ -3389,26 +2285,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         avatar_cache_row.addWidget(self._sett_avatar_cache_spin)
         f.addLayout(avatar_cache_row)
 
-        # Start Menu shortcut
-        self._sett_startmenu_chk = QCheckBox("Add to Start Menu")
-        self._sett_startmenu_chk.setChecked(windows_startup_mod.is_start_menu_enabled())
-        self._sett_startmenu_chk.setToolTip(
-            "Create (or remove) a Start Menu shortcut for this application.\n"
-            "Works with both the .exe build and the Python script."
-        )
-        self._sett_startmenu_chk.stateChanged.connect(self._on_sett_start_menu)
-        f.addWidget(self._sett_startmenu_chk)
-
-        _startup_enabled = windows_startup_mod.is_startup_enabled()
-        self._sett_startup_chk = QCheckBox("Start with Windows")
-        self._sett_startup_chk.setChecked(_startup_enabled)
-        self._sett_startup_chk.setToolTip(
-            "Start Evanovar RAM automatically when you sign in to Windows.\n"
-            "This creates a shortcut in your Windows Startup folder."
-        )
-        self._sett_startup_chk.stateChanged.connect(self._on_sett_startup)
-        f.addWidget(self._sett_startup_chk)
-
         f.addWidget(_sec("RECENT GAMES"))
         mg_row = QHBoxLayout()
         mg_row.setContentsMargins(0, 0, 0, 0)
@@ -3447,20 +2323,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         f.addWidget(_launcher_lbl)
 
         LAUNCHERS = [
-            ("default",   "Automatic (roblox://)",
-             "Launch via the standard roblox:// URI protocol (roblox-player)."),
-            ("bloxstrap", "Bloxstrap",
-             "Launch using Bloxstrap, an open-source Roblox bootstrapper with extra features."),
-            ("fishstrap", "Fishstrap",
-             "Launch using Fishstrap, a Bloxstrap fork."),
-            ("froststrap", "Froststrap",
-             "Launch using Froststrap."),
-            ("client", "Roblox Client (direct .exe)",
-             "Directly invoke the RobloxPlayer."),
-            ("custom",    "Custom",
-             "Specify a custom executable path to use as the launcher."),
+            ("default", "Automatic (roblox-player: link)",
+             "Open the roblox-player: link with the Roblox app on macOS or Sober on Linux."),
+            ("custom", "Custom",
+             "Specify a program that receives the roblox-player: link as its argument."),
         ]
         _cur_launcher = S.get("roblox_launcher", "default")
+        if _cur_launcher not in {key for key, _, _ in LAUNCHERS}:
+            _cur_launcher = "default"
         _launcher_grp = QButtonGroup(sa)
         self._sett_launcher_radios: dict[str, QRadioButton] = {}
 
@@ -3476,7 +2346,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         _custom_row = QHBoxLayout()
         _custom_row.setContentsMargins(20, 0, 0, 0)
         self._sett_custom_launcher_edit = QLineEdit()
-        self._sett_custom_launcher_edit.setPlaceholderText("Path to launcher .exe ...")
+        self._sett_custom_launcher_edit.setPlaceholderText("Path to launcher program ...")
         self._sett_custom_launcher_edit.setText(str(S.get("custom_roblox_launcher_path", "") or ""))
         self._sett_custom_launcher_edit.setEnabled(_cur_launcher == "custom")
         self._sett_custom_launcher_edit.editingFinished.connect(
@@ -3506,40 +2376,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         for key, rb in self._sett_launcher_radios.items():
             rb.toggled.connect(_on_launcher_toggled(key))
 
-        f.addWidget(_sec("WINDOWS"))
-        self._sett_rename_chk = _chk(
-            "rename_roblox_windows", "Rename Roblox to",
-            "Set each Roblox window's title bar to the account username or saved note.",
-            on_change=self._on_sett_rename_windows,
-        )
-        f.addWidget(self._sett_rename_chk)
-
-        rename_mode_row = QHBoxLayout()
-        rename_mode_row.setContentsMargins(20, 0, 0, 0)
-        rename_mode_label = QLabel("Mode:")
-        rename_mode_row.addWidget(rename_mode_label)
-        self._sett_rename_mode_group = QButtonGroup(self)
-        self._sett_rename_username_radio = QRadioButton("Username")
-        self._sett_rename_note_radio = QRadioButton("Note")
-        self._sett_rename_mode_group.addButton(self._sett_rename_username_radio)
-        self._sett_rename_mode_group.addButton(self._sett_rename_note_radio)
-        rename_mode = S.get("rename_roblox_windows_mode", "username")
-        if rename_mode not in ("username", "note"):
-            rename_mode = "username"
-        self._sett_rename_username_radio.setChecked(rename_mode == "username")
-        self._sett_rename_note_radio.setChecked(rename_mode == "note")
-        self._sett_rename_username_radio.toggled.connect(
-            lambda checked: self._on_sett_rename_mode("username", checked)
-        )
-        self._sett_rename_note_radio.toggled.connect(
-            lambda checked: self._on_sett_rename_mode("note", checked)
-        )
-        rename_mode_row.addWidget(self._sett_rename_username_radio)
-        rename_mode_row.addWidget(self._sett_rename_note_radio)
-        rename_mode_row.addStretch(1)
-        f.addLayout(rename_mode_row)
-        self._update_rename_mode_controls()
-
+        f.addWidget(_sec("MONITORING"))
         self._sett_monitoring_chk = _chk(
             "presence_indicator", "Account Activity Monitor",
             "Show online status and local Roblox RAM and CPU usage.\n"
@@ -3551,196 +2388,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         # Start scanner immediately if the setting is already on
         if actions.load_ui_settings().get("presence_indicator", False):
             self._start_presence_scanner()
-
-        f.addWidget(_sec("WINDOW GRID"))
-        self._sett_window_grid_chk = _chk(
-            "window_grid_enabled", "Enable Window Grid Keybind",
-            "Register a global keybind that arranges every visible Roblox window\n"
-            "into an equal grid on the monitor under your cursor.",
-            on_change=self._on_sett_window_grid,
-        )
-        f.addWidget(self._sett_window_grid_chk)
-
-        window_grid_row = QHBoxLayout()
-        window_grid_row.setContentsMargins(20, 0, 0, 0)
-        window_grid_label = QLabel("Keybind")
-        window_grid_label.setToolTip(
-            "Click the button, press a shortcut, then release its main key."
-        )
-        window_grid_row.addWidget(window_grid_label)
-        window_grid_row.addStretch(1)
-        self._sett_window_grid_key_btn = _HotkeyCaptureButton(
-            str(
-                S.get(
-                    "window_grid_keybind",
-                    window_grid_mod.DEFAULT_HOTKEY,
-                )
-                or window_grid_mod.DEFAULT_HOTKEY
-            )
-        )
-        self._sett_window_grid_key_btn.setFixedWidth(150)
-        self._sett_window_grid_key_btn.setEnabled(
-            bool(S.get("window_grid_enabled", False))
-        )
-        self._sett_window_grid_key_btn.setToolTip(
-            "Click to record a global keybind. Press Escape to cancel.\n"
-            f"Default: {window_grid_mod.DEFAULT_HOTKEY}"
-        )
-        self._sett_window_grid_key_btn.recording_started.connect(
-            self._unregister_window_grid_hotkey
-        )
-        self._sett_window_grid_key_btn.recording_canceled.connect(
-            self._restore_window_grid_hotkey_after_recording
-        )
-        self._sett_window_grid_key_btn.sequence_changed.connect(
-            self._on_sett_window_grid_keybind
-        )
-        window_grid_row.addWidget(self._sett_window_grid_key_btn)
-        f.addLayout(window_grid_row)
-
-        f.addWidget(_sec("FIXES"))
-        self._sett_installer_fix_chk = _chk(
-            "roblox_installer_fix", "Roblox Installer Fix",
-            "Moves RobloxPlayerInstaller.exe out of each Roblox version folder\n"
-            "on launch to stop the installer popup, then restores it on exit.",
-            on_change=self._on_sett_installer_fix,
-        )
-        f.addWidget(self._sett_installer_fix_chk)
-
-        f.addWidget(_sec("RAM OPTIMIZATION"))
-        self._sett_boost_ram_chk = _chk(
-            "optimize_roblox_ram", "Boost Roblox RAM Limit (May Cause Crash)",
-            "Periodically trim Roblox working-set memory to reduce RAM usage.\n"
-            "May causes crash when using this feature, use with caution.",
-            on_change=self._on_sett_boost_ram,
-        )
-        f.addWidget(self._sett_boost_ram_chk)
-
-        ram_row = QHBoxLayout()
-        ram_row.setContentsMargins(20, 0, 0, 0)
-        _ram_lbl = QLabel("Low RAM Limit (MB)")
-        _ram_lbl.setToolTip(
-            "Target memory limit per Roblox process in megabytes.\n"
-            "Processes using more than this will have their working set trimmed."
-        )
-        ram_row.addWidget(_ram_lbl)
-        ram_row.addStretch(1)
-        self._sett_ram_spin = QSpinBox()
-        self._sett_ram_spin.setRange(100, 8192)
-        self._sett_ram_spin.setValue(int(S.get("optimize_roblox_ram_limit_mb", 750)))
-        self._sett_ram_spin.setSuffix(" MB")
-        self._sett_ram_spin.setFixedWidth(90)
-        self._sett_ram_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self._sett_ram_spin.setEnabled(S.get("optimize_roblox_ram", False))
-        self._sett_ram_spin.valueChanged.connect(
-            lambda v: actions.save_ui_setting("optimize_roblox_ram_limit_mb", v)
-        )
-        ram_row.addWidget(self._sett_ram_spin)
-        f.addLayout(ram_row)
-
-        f.addWidget(_sec("ROBLOX DOWNLOADER"))
-        _roblox_downloader_desc = QLabel(
-            "Download a Windows Roblox Player deployment directly from Roblox."
-        )
-        theme_runtime.bind_style(_roblox_downloader_desc, f'color: {theme_styles.MUTED}; font-size: 10px;')
-        _roblox_downloader_desc.setWordWrap(True)
-        f.addWidget(_roblox_downloader_desc)
-
-        _roblox_downloader_custom = bool(
-            S.get("roblox_downloader_customizations", False)
-        )
-        self._sett_roblox_downloader_custom_chk = _chk(
-            "roblox_downloader_customizations",
-            "Enable Customizations",
-            "Enable a custom Roblox version hash and download location.\n"
-            "When disabled, the latest LIVE version is downloaded to Roblox's "
-            "default Versions folder.",
-            on_change=self._on_sett_roblox_downloader_customizations,
-        )
-        f.addWidget(self._sett_roblox_downloader_custom_chk)
-
-        roblox_version_row = QHBoxLayout()
-        roblox_version_row.setContentsMargins(20, 0, 0, 0)
-        roblox_version_label = QLabel("Version")
-        roblox_version_label.setFixedWidth(78)
-        roblox_version_label.setToolTip(
-            "Use LIVE for the latest WindowsPlayer version,\n"
-            "or enter a specific version hash."
-        )
-        roblox_version_row.addWidget(roblox_version_label)
-        self._sett_roblox_downloader_version_edit = QLineEdit()
-        self._sett_roblox_downloader_version_edit.setPlaceholderText("LIVE")
-        self._sett_roblox_downloader_version_edit.setText(
-            str(S.get("roblox_downloader_version", "LIVE") or "LIVE")
-        )
-        self._sett_roblox_downloader_version_edit.setEnabled(
-            _roblox_downloader_custom
-        )
-        self._sett_roblox_downloader_version_edit.editingFinished.connect(
-            lambda: actions.save_ui_setting(
-                "roblox_downloader_version",
-                self._sett_roblox_downloader_version_edit.text(),
-            )
-        )
-        roblox_version_row.addWidget(self._sett_roblox_downloader_version_edit, 1)
-        f.addLayout(roblox_version_row)
-
-        roblox_location_row = QHBoxLayout()
-        roblox_location_row.setContentsMargins(20, 0, 0, 0)
-        roblox_location_label = QLabel("Location Path")
-        roblox_location_label.setFixedWidth(78)
-        roblox_location_label.setToolTip(
-            "Folder that will contain the downloaded version folder."
-        )
-        roblox_location_row.addWidget(roblox_location_label)
-        self._sett_roblox_downloader_location_edit = QLineEdit()
-        self._sett_roblox_downloader_location_edit.setPlaceholderText(
-            roblox_downloader_mod.get_default_versions_path()
-        )
-        self._sett_roblox_downloader_location_edit.setText(
-            str(
-                S.get(
-                    "roblox_downloader_location",
-                    roblox_downloader_mod.get_default_versions_path(),
-                )
-                or roblox_downloader_mod.get_default_versions_path()
-            )
-        )
-        self._sett_roblox_downloader_location_edit.setEnabled(
-            _roblox_downloader_custom
-        )
-        self._sett_roblox_downloader_location_edit.editingFinished.connect(
-            lambda: actions.save_ui_setting(
-                "roblox_downloader_location",
-                self._sett_roblox_downloader_location_edit.text(),
-            )
-        )
-        roblox_location_row.addWidget(
-            self._sett_roblox_downloader_location_edit,
-            1,
-        )
-        self._sett_roblox_downloader_browse_btn = QPushButton("Browse Folder")
-        self._sett_roblox_downloader_browse_btn.setEnabled(
-            _roblox_downloader_custom
-        )
-        self._sett_roblox_downloader_browse_btn.clicked.connect(
-            self._on_sett_browse_roblox_download_path
-        )
-        roblox_location_row.addWidget(self._sett_roblox_downloader_browse_btn)
-        f.addLayout(roblox_location_row)
-
-        self._sett_roblox_downloader_btn = QPushButton("Download Latest Roblox")
-        self._sett_roblox_downloader_btn.setToolTip(
-            "Download and extract the selected WindowsPlayer deployment."
-        )
-        theme_runtime.bind_style(self._sett_roblox_downloader_btn, f"""
-            QPushButton {{ background: {theme_styles.INPUT}; color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; border-radius: 0; text-align: center; }}
-            QPushButton:hover {{ background: {theme_styles.SELECT}; }}
-            """)
-        self._sett_roblox_downloader_btn.clicked.connect(
-            self._on_sett_download_roblox
-        )
-        f.addWidget(self._sett_roblox_downloader_btn)
 
         f.addWidget(_sec("ROBLOX SETTINGS"))
         self._roblox_settings_config = roblox_settings_mod.get_customization_config(
@@ -3893,7 +2540,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ("edge", "Microsoft Edge",
              "Use Microsoft Edge through Selenium. Microsoft Edge must be installed."),
             ("chromium", "Chromium",
-             "Use the built-in Chromium and matching driver. Download it with the button below."),
+             "Use Chromium through Selenium. Chromium must be installed."),
         ]:
             rb = QRadioButton(br_label)
             rb.setChecked(br_key == _cur_br)
@@ -3903,20 +2550,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 (lambda k: lambda checked: actions.save_ui_setting("browser_type", k) if checked else None)(br_key)
             )
             f.addWidget(rb)
-
-        _chromium_installed = bool(chromium_mod.validate_chromium())
-        self._sett_chromium_btn = QPushButton(
-            "Reinstall Chromium" if _chromium_installed else "Download Chromium"
-        )
-        self._sett_chromium_btn.setEnabled(True)
-        self._sett_chromium_btn.setToolTip(
-            "Download the latest portable Chromium and matching ChromeDriver.\n"
-            "Reinstalling replaces the current Chromium folder with a clean copy."
-        )
-        self._sett_chromium_btn.clicked.connect(self._on_sett_dl_chromium)
-        f.addLayout(_sub_indent(self._sett_chromium_btn))
-        if self._chromium_status_result is not None:
-            self._on_chromium_status(self._chromium_status_result)
 
         f.addWidget(_sec("ENCRYPTION"))
         _enc_btn = QPushButton("Switch Encryption Method")
@@ -4078,9 +2711,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         current = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
         if current == enabled:
             return
-        restore_window_grid = self._window_grid_hotkey_registered
-        if restore_window_grid:
-            self._unregister_window_grid_hotkey()
         self.hide()
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled)
         self.show()
@@ -4097,11 +2727,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 detached.showMinimized()
             else:
                 detached.showNormal()
-        if restore_window_grid:
-            QTimer.singleShot(
-                0,
-                lambda: self._apply_window_grid_hotkey(show_error=False),
-            )
         print(f"[INFO] Always on Top {'enabled' if enabled else 'disabled'}")
 
     def _on_sett_multi_select(self, enabled: bool):
@@ -4111,93 +2736,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     QAbstractItemView.SelectionMode.SingleSelection)
             self._account_list.setSelectionMode(mode)
 
-    def _on_sett_start_menu(self, state: int) -> None:
-        enabled = state == Qt.CheckState.Checked.value
-        self._run_shortcut_toggle(
-            "start_menu", enabled, self._sett_startmenu_chk,
-            windows_startup_mod.enable_start_menu if enabled else windows_startup_mod.disable_start_menu,
-        )
-
-    def _run_shortcut_toggle(self, kind: str, enabled: bool, checkbox: QCheckBox, work) -> None:
-        checkbox.setEnabled(False)
-
-        def _worker() -> None:
-            self._bridge.shortcut_toggle_done.emit(kind, enabled, work())
-
-        threading.Thread(target=_worker, daemon=True, name=f"shortcut-{kind}").start()
-
-    def _on_shortcut_toggle_done(self, kind: str, enabled: bool, result) -> None:
-        startup = kind == "startup"
-        checkbox = self._sett_startup_chk if startup else self._sett_startmenu_chk
-        checkbox.setEnabled(True)
-        if result:
-            if startup:
-                actions.save_ui_setting("start_with_windows", enabled)
-                print(f"[INFO] Start with Windows {'enabled' if enabled else 'disabled'}")
-            else:
-                print(f"[INFO] Start Menu shortcut {'created' if enabled else 'removed'}")
-            return
-
-        checkbox.blockSignals(True)
-        checkbox.setChecked(not enabled)
-        checkbox.blockSignals(False)
-        if startup:
-            actions.save_ui_setting("start_with_windows", not enabled)
-        self._show_operation_error(result)
-
-    def _on_sett_startup(self, state: int) -> None:
-        enabled = state == Qt.CheckState.Checked.value
-        self._run_shortcut_toggle(
-            "startup", enabled, self._sett_startup_chk,
-            windows_startup_mod.enable_startup if enabled else windows_startup_mod.disable_startup,
-        )
-
-    def _on_sett_boost_ram(self, enabled: bool):
-        if hasattr(self, "_sett_ram_spin"):
-            self._sett_ram_spin.setEnabled(enabled)
-        if enabled:
-            self._start_ram_boost()
-        else:
-            self._stop_ram_boost()
-
-    def _on_sett_rename_windows(self, enabled: bool):
-        self._update_rename_mode_controls()
-        if enabled:
-            self._start_rename_windows()
-        else:
-            self._stop_rename_windows()
-
-    def _update_rename_mode_controls(self):
-        if not hasattr(self, "_sett_rename_chk"):
-            return
-        enabled = self._sett_rename_chk.isChecked()
-        self._sett_rename_username_radio.setEnabled(enabled)
-        self._sett_rename_note_radio.setEnabled(enabled)
-
-    def _on_sett_rename_mode(self, mode: str, checked: bool):
-        if not checked:
-            return
-        if mode not in ("username", "note"):
-            mode = "username"
-        actions.save_ui_setting("rename_roblox_windows_mode", mode)
-        if self._window_renamer is not None:
-            self._window_renamer.set_title_mode(mode)
-
     def _on_sett_presence_indicator(self, enabled: bool):
         if enabled:
             self._start_presence_scanner()
         else:
             self._stop_presence_scanner()
         self._refresh_account_list()
-
-    def _on_sett_installer_fix(self, enabled: bool):
-        try:
-            if enabled:
-                RobloxAPI.quarantine_installers()
-            else:
-                RobloxAPI.restore_installers()
-        except Exception as e:
-            print(f"[ERROR] Roblox Installer Fix toggle failed: {e}")
 
     def _build_roblox_settings_path_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -4619,591 +3163,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._roblox_settings_auto_apply_chk.blockSignals(False)
         self._update_roblox_settings_apply_state()
 
-    def _unregister_window_grid_hotkey(self) -> None:
-        if self._window_grid_hotkey_registered:
-            window_grid_mod.unregister_hotkey(
-                self._window_grid_hotkey_hwnd
-            )
-        self._window_grid_hotkey_registered = False
-        self._window_grid_hotkey_hwnd = 0
-
-    def _apply_window_grid_hotkey(self, show_error: bool = True) -> bool:
-        self._unregister_window_grid_hotkey()
-        settings = actions.load_ui_settings()
-        if not settings.get("window_grid_enabled", False):
-            return True
-
-        sequence = str(
-            settings.get(
-                "window_grid_keybind",
-                window_grid_mod.DEFAULT_HOTKEY,
-            )
-            or window_grid_mod.DEFAULT_HOTKEY
-        )
-        window_handle = int(self.winId())
-        result = window_grid_mod.register_hotkey(window_handle, sequence)
-        if result:
-            self._window_grid_hotkey_registered = True
-            self._window_grid_hotkey_hwnd = window_handle
-            print(f"[Window Grid] Keybind enabled: {sequence}")
-            return True
-
-        print(f"[Window Grid] {result.code}: {result.message}")
-        if result.code == "WINDOW_GRID_KEYBIND_INVALID":
-            invalid_result = result
-            default_sequence = window_grid_mod.DEFAULT_HOTKEY
-            actions.save_ui_setting(
-                "window_grid_keybind",
-                default_sequence,
-            )
-            if hasattr(self, "_sett_window_grid_key_btn"):
-                self._sett_window_grid_key_btn.set_sequence(
-                    default_sequence
-                )
-
-            result = window_grid_mod.register_hotkey(
-                window_handle,
-                default_sequence,
-            )
-            if result:
-                self._window_grid_hotkey_registered = True
-                self._window_grid_hotkey_hwnd = window_handle
-                print(
-                    f"[Window Grid] Invalid keybind reset to "
-                    f"{default_sequence}."
-                )
-                if show_error:
-                    self._show_operation_error(invalid_result)
-                return True
-
-        actions.save_ui_setting("window_grid_enabled", False)
-        if hasattr(self, "_sett_window_grid_chk"):
-            self._sett_window_grid_chk.blockSignals(True)
-            self._sett_window_grid_chk.setChecked(False)
-            self._sett_window_grid_chk.blockSignals(False)
-        if hasattr(self, "_sett_window_grid_key_btn"):
-            self._sett_window_grid_key_btn.setEnabled(False)
-        if show_error:
-            self._show_operation_error(result)
-        return False
-
-    def _on_sett_window_grid(self, enabled: bool) -> None:
-        if hasattr(self, "_sett_window_grid_key_btn"):
-            self._sett_window_grid_key_btn.setEnabled(enabled)
-        if enabled:
-            self._apply_window_grid_hotkey()
-        else:
-            self._unregister_window_grid_hotkey()
-            print("[Window Grid] Keybind disabled.")
-
-    def _restore_window_grid_hotkey_after_recording(self) -> None:
-        if actions.load_ui_settings().get("window_grid_enabled", False):
-            self._apply_window_grid_hotkey(show_error=False)
-
-    def _on_sett_window_grid_keybind(self, sequence: str) -> None:
-        actions.save_ui_setting("window_grid_keybind", sequence)
-        if actions.load_ui_settings().get("window_grid_enabled", False):
-            self._apply_window_grid_hotkey()
-
     _HM_HIDDEN_COLOR = '@RAM_SUCCESS@'
     _HM_SHOWN_COLOR = '@RAM_ERROR@'
-
-    def _on_headless_enable_toggled(self, enabled: bool) -> None:
-        actions.save_ui_setting("headless_manager_enabled", bool(enabled))
-        self._on_sett_headless_manager(enabled)
-
-    def _on_sett_headless_manager(self, enabled: bool):
-        if enabled:
-            self._start_headless_manager()
-        else:
-            self._stop_headless_manager()
-
-    def _on_sett_headless_interval(self, value: int) -> None:
-        actions.save_ui_setting(headless_manager_mod.SCAN_INTERVAL_SETTING, int(value))
-        if self._headless_manager is not None:
-            self._headless_manager.set_scan_interval(value)
-
-    def _start_headless_manager(self) -> None:
-        if self._headless_manager is not None:
-            return
-        settings = actions.load_ui_settings()
-        self._headless_manager = headless_manager_mod.HeadlessManager(
-            on_update=lambda rows: self._bridge.headless_update.emit(rows),
-            scan_interval=headless_manager_mod.get_scan_interval(settings),
-            manager=getattr(self, "manager", None),
-            auto_hide=headless_manager_mod.get_auto_hide(settings),
-        )
-        self._headless_manager.start()
-        print("[INFO] Headless Manager started.")
-        if hasattr(self, "_headless_list"):
-            self._refresh_headless_list([])
-
-    def _stop_headless_manager(self) -> None:
-        if self._headless_manager is None:
-            return
-        self._headless_manager.stop(restore=True)
-        self._headless_manager = None
-        self._headless_latest_rows = []
-        if hasattr(self, "_headless_list"):
-            self._refresh_headless_list([])
-        print("[INFO] Headless Manager stopped, Roblox windows restored.")
-
-    def _set_headless_auto_hide(self, usernames: list[str], enabled: bool, notify: bool = True) -> None:
-        current = headless_manager_mod.get_auto_hide(actions.load_ui_settings())
-        updated = headless_manager_mod.set_auto_hide_value(current, usernames, enabled)
-        actions.save_ui_setting(headless_manager_mod.AUTO_HIDE_SETTING, updated)
-        names = ", ".join(usernames)
-        print(f"[INFO] Auto Hide {'on' if enabled else 'off'} for {names}.")
-        manager = self._headless_manager
-        if manager is not None:
-            manager.set_auto_hide(updated)
-            if enabled:
-                hidden = set(manager.hide_accounts_now(usernames))
-                for row in self._headless_latest_rows:
-                    if row.get("pid") in hidden:
-                        row["hidden"] = True
-                if hidden:
-                    print(f"[INFO] Hid {len(hidden)} running Roblox window(s) now.")
-                # also catches clients the last scan had not matched to an account yet
-                manager.rescan_now()
-        elif enabled and notify:
-            reply = QMessageBox.question(
-                self,
-                "Headless Manager Is Off",
-                "Auto Hide is saved, but windows are only hidden while the Headless Manager is on.\n\n"
-                "Turn on the Headless Manager now?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if reply == QMessageBox.StandardButton.Yes:
-                self._enable_headless_manager()
-        if hasattr(self, "_headless_list"):
-            self._refresh_headless_list(self._headless_latest_rows)
-
-    def _enable_headless_manager(self) -> None:
-        chk = getattr(self, "_headless_enable_chk", None)
-        if chk is not None:
-            chk.setChecked(True)  # saves the setting and starts the manager
-        else:
-            actions.save_ui_setting("headless_manager_enabled", True)
-            self._start_headless_manager()
-
-    def _headless_on_add_auto_hide(self) -> None:
-        current = headless_manager_mod.get_auto_hide(actions.load_ui_settings())
-        dialog = _HeadlessAutoHideAddDialog(self.manager, current, self)
-        try:
-            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_accounts:
-                self._set_headless_auto_hide(dialog.selected_accounts, True)
-        finally:
-            dialog.deleteLater()
-
-    def _headless_selected_rows(self) -> list[dict]:
-        lst = getattr(self, "_headless_list", None)
-        if not lst:
-            return []
-        rows = []
-        for it in lst.selectedItems():
-            data = it.data(Qt.ItemDataRole.UserRole)
-            if isinstance(data, dict):
-                rows.append(data)
-        return rows
-
-    def _headless_selected_pids(self) -> list[int]:
-        return [r["pid"] for r in self._headless_selected_rows() if r.get("pid")]
-
-    def _on_headless_update(self, rows: list[dict]):
-        if self._headless_manager is None:
-            return
-        self._headless_latest_rows = [dict(row) for row in rows]
-        if hasattr(self, "_headless_list"):
-            self._refresh_headless_list(rows)
-
-    def _headless_build_rows(self, running: list[dict], auto_hide=None) -> list[dict]:
-        accounts = getattr(getattr(self, "manager", None), "accounts", None)
-        accounts = accounts if isinstance(accounts, dict) else {}
-        auto = {str(n).lower(): str(n) for n in (auto_hide or ())}
-        by_name: dict[str, list[dict]] = {}
-        for r in running:
-            by_name.setdefault(str(r.get("username", "")).lower(), []).append(r)
-
-        rows: list[dict] = []
-
-        def _add(name: str, user_id: str) -> None:
-            clients = by_name.pop(name.lower(), [])
-            if not clients:
-                rows.append({"key": f"acct:{name}", "pid": None, "username": name,
-                             "user_id": user_id, "hidden": False})
-            for r in clients:
-                rows.append({"key": f"pid:{r['pid']}", "pid": r["pid"], "username": name,
-                             "user_id": str(r.get("user_id") or user_id), "hidden": bool(r.get("hidden"))})
-
-        for name, data in list(accounts.items()):
-            if name.lower() in auto or name.lower() in by_name:
-                auto.pop(name.lower(), None)
-                _add(name, str(data.get("user_id") or "") if isinstance(data, dict) else "")
-        for name in sorted(auto.values(), key=str.lower):
-            # Auto Hide account that is not saved in RAM
-            _add(name, "")
-        for clients in list(by_name.values()):
-            for r in clients:
-                rows.append({"key": f"pid:{r['pid']}", "pid": r["pid"], "username": r.get("username", ""),
-                             "user_id": str(r.get("user_id") or ""), "hidden": bool(r.get("hidden"))})
-        return rows
-
-    def _refresh_headless_list(self, running: list[dict]):
-        lst = self._headless_list
-        selected = {r.get("key") for r in self._headless_selected_rows()}
-        cur_item = lst.currentItem()
-        cur_data = cur_item.data(Qt.ItemDataRole.UserRole) if cur_item else None
-        cur_key = cur_data.get("key") if isinstance(cur_data, dict) else None
-        scroll_value = lst.verticalScrollBar().value()
-        lst.clear()
-        self._headless_avatar_labels.clear()
-
-        manager = self._headless_manager
-        auto_names = headless_manager_mod.get_auto_hide(actions.load_ui_settings())
-        auto_saved = {n.lower() for n in auto_names}
-        rows = self._headless_build_rows(running if manager is not None else [], auto_names)
-
-        if not rows:
-            empty = QListWidgetItem(
-                "No Auto Hide accounts or running clients, press Add Auto Hide Account."
-                if manager is not None else
-                "No Auto Hide accounts, press Add Auto Hide Account."
-            )
-            theme_runtime.bind_foreground(empty, 'MUTED')
-            empty.setFlags(empty.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-            lst.addItem(empty)
-            return
-
-        AV = avatars.AVATAR_SIZE
-        ITEM_H = AV + 6
-
-        for row_data in rows:
-            username = row_data["username"]
-            pid = row_data["pid"]
-            item = QListWidgetItem("")
-            item.setSizeHint(QSize(0, ITEM_H))
-            item.setData(Qt.ItemDataRole.UserRole, row_data)
-
-            row = QWidget()
-            row_lay = QHBoxLayout(row)
-            row_lay.setContentsMargins(4, 0, 6, 0)
-            row_lay.setSpacing(6)
-
-            av_lbl = QLabel()
-            av_lbl.setFixedSize(AV, AV)
-            av_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter)
-            theme_runtime.bind_placeholder(av_lbl, AV)
-            row_lay.addWidget(av_lbl)
-            self._headless_avatar_labels[row_data["key"]] = av_lbl
-
-            name_lbl = QLabel(username)
-            name_lbl.setObjectName("accountName")
-            name_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            row_lay.addWidget(name_lbl)
-
-            sep = QLabel("|")
-            sep.setObjectName("noteSep")
-            sep.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-            row_lay.addWidget(sep)
-
-            if manager is None:
-                status_str, status_color = "off", theme_styles.MUTED
-                status_tip = "Turn on Enable Headless Manager to hide or show this window."
-            elif pid is None:
-                status_str, status_color = "not running", theme_styles.MUTED
-                status_tip = "No Roblox client was found for this account."
-            elif row_data["hidden"]:
-                status_str, status_color = "hidden", self._HM_HIDDEN_COLOR
-                status_tip = f"Window hidden (PID {pid})"
-            else:
-                status_str, status_color = "shown", self._HM_SHOWN_COLOR
-                status_tip = f"Window shown (PID {pid})"
-            status_lbl = QLabel(status_str)
-            status_lbl.setToolTip(status_tip)
-            status_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-            theme_runtime.bind_style(status_lbl, f'color: {status_color}; font-size: 10px;')
-            row_lay.addWidget(status_lbl)
-
-            row_lay.addStretch(1)
-
-            if username.lower() in auto_saved:
-                auto_lbl = QLabel("Auto Hide")
-                auto_lbl.setToolTip("This account's window is hidden every time it opens.")
-                auto_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
-                theme_runtime.bind_style(auto_lbl, f'color: {theme_styles.NOTE}; font-size: 10px;')
-                row_lay.addWidget(auto_lbl)
-
-            row.setFixedHeight(ITEM_H)
-            lst.addItem(item)
-            lst.setItemWidget(item, row)
-
-        for i in range(lst.count()):
-            it = lst.item(i)
-            data = it.data(Qt.ItemDataRole.UserRole) if it else None
-            key = data.get("key") if isinstance(data, dict) else None
-            if key and key == cur_key:
-                lst.setCurrentItem(it)
-            if key in selected:
-                it.setSelected(True)
-        lst.verticalScrollBar().setValue(scroll_value)
-
-        self._headless_load_avatars_async(rows)
-
-    def _headless_load_avatars_async(self, rows: list[dict]):
-        for row_data in rows:
-            key = row_data["key"]
-            user_id = row_data.get("user_id")
-            if key not in self._headless_avatar_labels or not user_id or user_id == "0":
-                continue
-            avatars.fetch_avatar_async(
-                user_id, row_data.get("username"),
-                on_done=lambda u, b, k=key: self._bridge.headless_avatar_ready.emit(k, b),
-            )
-
-    def _on_headless_avatar_ready(self, key: str, img_bytes: object):
-        try:
-            pix = self._make_circular_pixmap(bytes(img_bytes), avatars.AVATAR_SIZE)
-            if pix.isNull():
-                return
-            lbl = self._headless_avatar_labels.get(key)
-            if lbl is not None:
-                lbl.setPixmap(pix)
-        except Exception:
-            pass
-
-    def _headless_on_context_menu(self, pos):
-        item = self._headless_list.itemAt(pos)
-        if item is None:
-            return
-        data = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(data, dict):
-            return
-        if not item.isSelected():
-            self._headless_list.clearSelection()
-            self._headless_list.setCurrentItem(item)
-
-        rows = self._headless_selected_rows()
-        manager = self._headless_manager
-        pids = [r["pid"] for r in rows if r.get("pid")] if manager is not None else []
-        any_shown = any(not manager.is_hidden(p) for p in pids)
-        any_hidden = any(manager.is_hidden(p) for p in pids)
-
-        usernames = sorted({r["username"] for r in rows if r.get("username")}, key=str.lower)
-        auto_saved = {n.lower() for n in headless_manager_mod.get_auto_hide(actions.load_ui_settings())}
-        auto_on = bool(usernames) and all(name.lower() in auto_saved for name in usernames)
-
-        menu = QMenu(self)
-        act_hide = menu.addAction("Hide")
-        act_hide.setEnabled(any_shown)
-        act_show = menu.addAction("Show")
-        act_show.setEnabled(any_hidden)
-        if manager is None:
-            act_hide.setText("Hide (Headless Manager is off)")
-            act_show.setText("Show (Headless Manager is off)")
-        elif not pids:
-            act_hide.setText("Hide (not running)")
-            act_show.setText("Show (not running)")
-        menu.addSeparator()
-        act_auto = menu.addAction("Remove from Auto Hide" if auto_on else "Add to Auto Hide")
-        act_auto.setEnabled(bool(usernames))
-
-        chosen = menu.exec(self._headless_list.mapToGlobal(pos))
-        if chosen is None:
-            return
-        if chosen == act_auto:
-            self._set_headless_auto_hide(usernames, not auto_on)
-        elif chosen in (act_hide, act_show) and manager is not None:
-            hide = chosen == act_hide
-            for p in pids:
-                manager.set_hidden(p, hide)
-            for r in self._headless_latest_rows:
-                if r.get("pid") in pids:
-                    r["hidden"] = hide
-            self._refresh_headless_list(self._headless_latest_rows)
-
-    def _start_update_check(self) -> None:
-        if not actions.load_ui_settings().get("check_updates_on_startup", True):
-            return
-        def _worker():
-            result = updater_mod.get_latest_release()
-            if not result:
-                print(f"[INFO] Update check failed: {result.detail}")
-                return
-            latest = result.data["version"]
-            skipped = actions.load_ui_settings().get(SKIPPED_UPDATE_SETTING, "")
-            if updater_mod.is_newer(APP_VERSION, latest) and latest != skipped:
-                self._latest_release = result.data
-                self._bridge.update_available.emit(latest)
-        threading.Thread(target=_worker, daemon=True, name="UpdateCheck").start()
-
-    def _on_check_updates_now(self) -> None:
-        self._sett_update_now_btn.setEnabled(False)
-        self._sett_update_now_btn.setText("Checking...")
-
-        def _worker():
-            self._bridge.update_check_finished.emit(updater_mod.get_latest_release())
-
-        threading.Thread(target=_worker, daemon=True, name="UpdateCheckNow").start()
-
-    def _on_update_check_finished(self, result) -> None:
-        self._sett_update_now_btn.setEnabled(True)
-        self._sett_update_now_btn.setText("Check for Updates Now")
-        if not result:
-            self._show_operation_error(result)
-            return
-        latest = result.data["version"]
-        if updater_mod.is_newer(APP_VERSION, latest):
-            self._latest_release = result.data
-            self._show_update_dialog(latest)
-        else:
-            _show_info(self, "Up to Date", f"You are running the latest version (v{APP_VERSION}).")
-
-    def _on_update_available(self, latest_version: str) -> None:
-        self._show_update_dialog(latest_version)
-
-    def _show_update_dialog(self, latest_version: str) -> None:
-        release = getattr(self, "_latest_release", None) or {}
-        notes = release.get("notes", "") if release.get("version") == latest_version else ""
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Update Available")
-        dlg.setFixedSize(440, 420 if notes else 290)
-        theme_runtime.bind_style(dlg, f"""
-            QDialog {{ background: {theme_styles.BG}; }}
-            QLabel {{ color: {theme_styles.TEXT}; background: transparent; }}
-            QPushButton {{ background: {theme_styles.INPUT}; color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; border-radius: 0; padding: 6px 14px; font-size: 12px; }}
-            QPushButton:hover {{ background: {theme_styles.SELECT}; border-color: #444; }}
-            QPushButton:disabled {{ color: #666; }}
-            """)
-
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(24, 20, 24, 20)
-        lay.setSpacing(12)
-
-        # Header
-        hdr = QLabel("Update Available")
-        theme_runtime.bind_style(hdr, 'font-size: 15px; font-weight: 700; color: @RAM_TEXT@;')
-        lay.addWidget(hdr)
-
-        # Version Info Card
-        card = QFrame()
-        theme_runtime.bind_style(card, f'QFrame {{ background: {theme_styles.PANEL}; border: none; }}')
-        card_lay = QVBoxLayout(card)
-        card_lay.setContentsMargins(14, 10, 14, 10)
-        card_lay.setSpacing(4)
-        lbl_cur = QLabel(f"Your version is outdated:  v{APP_VERSION}")
-        theme_runtime.bind_style(lbl_cur, f'color: {theme_styles.MUTED}; font-size: 12px;')
-        lbl_new = QLabel(f"Latest version:  v{latest_version}")
-        theme_runtime.bind_style(lbl_new, f'color: {theme_styles.ACCENT_TEXT}; font-size: 13px; font-weight: 600;')
-        card_lay.addWidget(lbl_cur)
-        card_lay.addWidget(lbl_new)
-        lay.addWidget(card)
-
-        if notes:
-            notes_view = QTextEdit()
-            notes_view.setReadOnly(True)
-            notes_view.setPlainText(notes)
-            notes_view.setAccessibleName("Release notes")
-            theme_runtime.bind_style(notes_view, f'QTextEdit {{ background: {theme_styles.INPUT}; color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; font-size: 11px; }}')
-            lay.addWidget(notes_view, 1)
-
-        # Progress download button (mimics chromium bar)
-        dl_btn = QPushButton("Download Automatically")
-        dl_btn.setFixedHeight(34)
-        lay.addWidget(dl_btn)
-
-        # Status label
-        status_lbl = QLabel("")
-        theme_runtime.bind_style(status_lbl, f'color: {theme_styles.MUTED}; font-size: 11px;')
-        status_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        lay.addWidget(status_lbl)
-
-        # Bottom buttons
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        manual_btn = QPushButton("Manual Download")
-        skip_btn = QPushButton("Skip This Version")
-        skip_btn.setToolTip("Do not show this update again. A newer version will still be offered.")
-        ignore_btn = QPushButton("Ignore")
-        btn_row.addWidget(manual_btn)
-        btn_row.addWidget(skip_btn)
-        btn_row.addWidget(ignore_btn)
-        lay.addLayout(btn_row)
-
-        # Helpers for the chromium-style progress bar
-        def _set_progress(pct: int) -> None:
-            pct = max(0, min(100, pct))
-            dl_btn.setText(f"Downloading...  {pct}%")
-            if pct == 0:
-                theme_runtime.bind_style(dl_btn, '')
-            else:
-                a = f"{pct / 100:.4f}"
-                b = f"{min(pct / 100 + 0.001, 1.0):.4f}"
-                theme_runtime.bind_style(dl_btn, f"""
-                    QPushButton {{ background: qlineargradient( x1:0, y1:0, x2:1, y2:0, stop:0 {theme_styles.ACCENT_SOFT}, stop:{a} {theme_styles.ACCENT_SOFT}, stop:{b} {theme_styles.INPUT}, stop:1 {theme_styles.INPUT} ); color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; border-radius: 4px;}}
-                    """)
-
-        def _set_buttons_enabled(enabled: bool) -> None:
-            dl_btn.setEnabled(enabled)
-            manual_btn.setEnabled(enabled)
-            skip_btn.setEnabled(enabled)
-            ignore_btn.setEnabled(enabled)
-
-        # Download signal connections
-        def _on_progress(pct: int) -> None:
-            _set_progress(pct)
-
-        def _on_done(success: bool, err: str) -> None:
-            try:
-                self._bridge.update_progress.disconnect(_on_progress)
-                self._bridge.update_done.disconnect(_on_done)
-            except RuntimeError:
-                pass
-            if success:
-                dl_btn.setText("Downloaded. Closing...")
-                theme_runtime.bind_style(dl_btn, f'QPushButton {{ background: @RAM_SUCCESS_SURFACE@; color: {theme_styles.TEXT}; border: 1px solid @RAM_SUCCESS_BORDER@; border-radius: 4px; }}')
-                status_lbl.setText("The app will close and install the update.")
-                dlg.setEnabled(False)
-                QTimer.singleShot(1500, self._quit_for_update)
-            else:
-                _set_buttons_enabled(True)
-                dl_btn.setText("Download Automatically")
-                theme_runtime.bind_style(dl_btn, '')
-                status_lbl.setText(f"Download failed: {err}")
-
-        # Button actions
-        def _on_download_clicked() -> None:
-            _set_buttons_enabled(False)
-            _set_progress(0)
-            status_lbl.setText("Starting download...")
-            try:
-                self._bridge.update_progress.disconnect()
-            except RuntimeError:
-                pass
-            try:
-                self._bridge.update_done.disconnect()
-            except RuntimeError:
-                pass
-            self._bridge.update_progress.connect(_on_progress)
-            self._bridge.update_done.connect(_on_done)
-            updater_mod.download_update(
-                on_progress=lambda p: self._bridge.update_progress.emit(p),
-                on_done=lambda ok, e: self._bridge.update_done.emit(ok, e),
-            )
-
-        dl_btn.clicked.connect(_on_download_clicked)
-        manual_btn.clicked.connect(lambda: (
-            webbrowser.open(updater_mod.RELEASES_PAGE),
-            dlg.accept(),
-        ))
-        skip_btn.clicked.connect(lambda: (
-            actions.save_ui_setting(SKIPPED_UPDATE_SETTING, latest_version),
-            dlg.accept(),
-        ))
-        ignore_btn.clicked.connect(dlg.accept)
-
-        dlg.exec()
 
     # Cookie Validator
     def _start_cookie_validator(self) -> None:
@@ -5405,66 +3366,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     cpu_label.setText(cpu_text)
             container.setVisible(True)
 
-    # RAM boost background worker
-    def _start_ram_boost(self):
-        if getattr(self, "_ram_boost_running", False):
-            return
-        self._ram_boost_running = True
-        self._ram_boost_stop = False
-        def _worker():
-            kernel32 = ctypes.windll.kernel32
-            psapi = ctypes.windll.psapi
-            print("[INFO] RAM boost started")
-            while not self._ram_boost_stop:
-                try:
-                    limit_mb = int(actions.load_ui_settings().get("optimize_roblox_ram_limit_mb", 750))
-                    current_pids = set()
-                    for proc in psutil.process_iter(["pid", "name"]):
-                        if proc.info["name"] and proc.info["name"].lower() == "robloxplayerbeta.exe":
-                            current_pids.add(proc.info["pid"])
-                    for pid in current_pids:
-                        try:
-                            mem_mb = psutil.Process(pid).memory_info().rss / 1024 / 1024
-                            if mem_mb >= limit_mb:
-                                h = kernel32.OpenProcess(0x1F0FFF, False, pid)
-                                if h:
-                                    psapi.EmptyWorkingSet(h)
-                                    kernel32.CloseHandle(h)
-                                    print(f"[INFO] Trimmed RAM for Roblox PID {pid} ({mem_mb:.0f} MB)")
-                        except Exception:
-                            pass
-                except Exception as e:
-                    print(f"[ERROR] RAM boost error: {e}")
-                time.sleep(15)
-            self._ram_boost_running = False
-            print("[INFO] RAM boost stopped")
-        threading.Thread(target=_worker, daemon=True, name="RamBoost").start()
-
-    def _stop_ram_boost(self):
-        self._ram_boost_stop = True
-
-    # Rename Roblox Windows worker
-    def _start_rename_windows(self):
-        if self._window_renamer is not None:
-            return
-        self._window_renamer = window_renamer_mod.RobloxWindowRenamer(
-            self.manager,
-            title_mode=actions.get_ui_setting(
-                "rename_roblox_windows_mode",
-                "username",
-            ),
-        )
-        self._window_renamer.start()
-
-    def _stop_rename_windows(self):
-        renamer = self._window_renamer
-        self._window_renamer = None
-        if renamer is not None:
-            renamer.stop()
-
     def _on_sett_browse_launcher(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select Launcher", "", "Executables (*.exe);;All files (*)"
+            self, "Select Launcher", "", "All files (*)"
         )
         if path:
             self._sett_custom_launcher_edit.setText(path)
@@ -5472,263 +3376,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 "custom_roblox_launcher_path",
                 path,
             )
-
-    def _on_sett_roblox_downloader_customizations(self, enabled: bool):
-        if hasattr(self, "_sett_roblox_downloader_version_edit"):
-            self._sett_roblox_downloader_version_edit.setEnabled(enabled)
-        if hasattr(self, "_sett_roblox_downloader_location_edit"):
-            self._sett_roblox_downloader_location_edit.setEnabled(enabled)
-        if hasattr(self, "_sett_roblox_downloader_browse_btn"):
-            self._sett_roblox_downloader_browse_btn.setEnabled(enabled)
-
-    def _on_sett_browse_roblox_download_path(self):
-        current_path = self._sett_roblox_downloader_location_edit.text().strip()
-        if not current_path:
-            current_path = roblox_downloader_mod.get_default_versions_path()
-        path = QFileDialog.getExistingDirectory(
-            self,
-            "Select Roblox Versions Folder",
-            current_path,
-        )
-        if path:
-            self._sett_roblox_downloader_location_edit.setText(path)
-
-    def _on_sett_download_roblox(self):
-        button = self._sett_roblox_downloader_btn
-        customizations_enabled = (
-            self._sett_roblox_downloader_custom_chk.isChecked()
-        )
-        version_value = self._sett_roblox_downloader_version_edit.text()
-        location_path = self._sett_roblox_downloader_location_edit.text()
-
-        button.setEnabled(False)
-        button.setText("0%")
-        self._sett_roblox_downloader_custom_chk.setEnabled(False)
-        self._sett_roblox_downloader_version_edit.setEnabled(False)
-        self._sett_roblox_downloader_location_edit.setEnabled(False)
-        self._sett_roblox_downloader_browse_btn.setEnabled(False)
-
-        def _worker():
-            success, result_type, message = roblox_downloader_mod.download_roblox(
-                version_value,
-                location_path,
-                customizations_enabled,
-                progress_callback=(
-                    lambda percent, text: self._bridge.roblox_download_progress.emit(
-                        percent,
-                        text,
-                    )
-                ),
-            )
-            self._bridge.roblox_download_done.emit(
-                success,
-                result_type,
-                message,
-            )
-
-        threading.Thread(
-            target=_worker,
-            daemon=True,
-            name="roblox-downloader",
-        ).start()
-
-    def _on_roblox_download_progress(self, percent: int, operation: str):
-        if not hasattr(self, "_sett_roblox_downloader_btn"):
-            return
-        button = self._sett_roblox_downloader_btn
-        filled = max(0, min(100, int(percent)))
-        button.setText(f"{filled}%")
-        button.setToolTip(operation)
-        if filled == 0:
-            theme_runtime.bind_style(button, f"""
-                QPushButton {{ background: {theme_styles.INPUT}; color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; border-radius: 0; text-align: center; }}
-                """)
-            return
-
-        stop_a = f"{filled / 100:.4f}"
-        stop_b = f"{min(filled / 100 + 0.001, 1.0):.4f}"
-        theme_runtime.bind_style(button, f"""
-            QPushButton {{ background: qlineargradient( x1:0, y1:0, x2:1, y2:0, stop:0 {theme_styles.ACCENT_SOFT}, stop:{stop_a} {theme_styles.ACCENT_SOFT}, stop:{stop_b} {theme_styles.INPUT}, stop:1 {theme_styles.INPUT} ); color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; border-radius: 0; text-align: center;}}
-            """)
-
-    def _on_roblox_download_done(
-        self,
-        success: bool,
-        result_type: str,
-        message: str,
-    ):
-        if not hasattr(self, "_sett_roblox_downloader_btn"):
-            return
-
-        button = self._sett_roblox_downloader_btn
-        button.setText("Download Latest Roblox")
-        button.setEnabled(True)
-        button.setToolTip(
-            "Download and extract the selected WindowsPlayer deployment."
-        )
-        theme_runtime.bind_style(button, f"""
-            QPushButton {{ background: {theme_styles.INPUT}; color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; border-radius: 0; text-align: center; }}
-            QPushButton:hover {{ background: {theme_styles.SELECT}; }}
-            """)
-
-        self._sett_roblox_downloader_custom_chk.setEnabled(True)
-        customizations_enabled = (
-            self._sett_roblox_downloader_custom_chk.isChecked()
-        )
-        self._sett_roblox_downloader_version_edit.setEnabled(
-            customizations_enabled
-        )
-        self._sett_roblox_downloader_location_edit.setEnabled(
-            customizations_enabled
-        )
-        self._sett_roblox_downloader_browse_btn.setEnabled(
-            customizations_enabled
-        )
-
-        if success and result_type == "already_exists":
-            QMessageBox.information(
-                self,
-                "Roblox Downloader",
-                "The latest Roblox version has already been downloaded.\n\n"
-                f"{message}",
-            )
-        elif success:
-            QMessageBox.information(
-                self,
-                "Roblox Downloader",
-                "Roblox was downloaded successfully.\n\n"
-                f"Location:\n{message}",
-            )
-        else:
-            QMessageBox.critical(
-                self,
-                "Roblox Downloader",
-                f"Failed to download Roblox.\n\n{message}",
-            )
-
-    def _set_chromium_button_idle(self) -> None:
-        if not hasattr(self, "_sett_chromium_btn"):
-            return
-        installed = bool(chromium_mod.validate_chromium())
-        self._sett_chromium_btn.setText(
-            "Reinstall Chromium" if installed else "Download Chromium"
-        )
-        self._sett_chromium_btn.setEnabled(True)
-        theme_runtime.bind_style(self._sett_chromium_btn, '')
-
-    def _start_chromium_status_check(self) -> None:
-        chromium_mod.check_chromium_status(
-            lambda result: self._bridge.chromium_status.emit(result)
-        )
-
-    def _on_chromium_status(self, result) -> None:
-        operation_result = ensure_result(
-            result,
-            failure_code="CHROMIUM_STATUS_FAILED",
-            failure_title="Chromium Check Failed",
-            failure_message="The latest Chromium version could not be checked.",
-        )
-        if not operation_result:
-            print(
-                f"[WARNING] Chromium status check failed: "
-                f"{operation_result.code}: {operation_result.detail}"
-            )
-            return
-        if self._chromium_download_active:
-            return
-
-        self._chromium_status_result = operation_result
-        if not hasattr(self, "_sett_chromium_btn"):
-            return
-
-        data = operation_result.data or {}
-        installed = bool(data.get("installed"))
-        installed_build = str(data.get("installed_build", "") or "")
-        latest_build = str(data.get("latest_build", "") or "")
-        outdated = bool(data.get("outdated"))
-
-        self._sett_chromium_btn.setText(
-            "Reinstall Chromium" if installed else "Download Chromium"
-        )
-        if installed:
-            if outdated:
-                detail = (
-                    f"Installed snapshot: {installed_build}\n"
-                    f"Latest snapshot: {latest_build}\n"
-                    "Reinstall Chromium to update it."
-                )
-            else:
-                detail = (
-                    f"Installed snapshot: {installed_build or 'Unknown'}\n"
-                    f"Latest snapshot: {latest_build}\n"
-                    "You can reinstall Chromium with a clean copy."
-                )
-        else:
-            detail = (
-                f"Latest snapshot: {latest_build}\n"
-                "Download portable Chromium and its matching ChromeDriver."
-            )
-        self._sett_chromium_btn.setToolTip(detail)
-
-    def _on_chromium_progress(self, pct: int, label: str) -> None:
-        if not hasattr(self, "_sett_chromium_btn"):
-            return
-        btn = self._sett_chromium_btn
-        btn.setText(label if label else f"{pct}%")
-        filled = max(0, min(100, pct))
-        if filled == 0:
-            theme_runtime.bind_style(btn, f'QPushButton {{ background: {theme_styles.INPUT}; color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; text-align: center; }}')
-            return
-
-        stop_a = f"{filled / 100:.4f}"
-        stop_b = f"{min(filled / 100 + 0.001, 1.0):.4f}"
-        theme_runtime.bind_style(btn, f"""
-            QPushButton {{ background: qlineargradient( x1:0, y1:0, x2:1, y2:0, stop:0 {theme_styles.ACCENT_SOFT}, stop:{stop_a} {theme_styles.ACCENT_SOFT}, stop:{stop_b} {theme_styles.INPUT}, stop:1 {theme_styles.INPUT} ); color: {theme_styles.TEXT}; border: 1px solid {theme_styles.LINE}; text-align: center;}}
-            """)
-
-    def _on_chromium_done(self, result) -> None:
-        self._chromium_download_active = False
-        operation_result = ensure_result(
-            result,
-            failure_code="CHROMIUM_DOWNLOAD_FAILED",
-            failure_title="Chromium Download Failed",
-            failure_message="Chromium could not be downloaded.",
-        )
-        self._set_chromium_button_idle()
-        if operation_result:
-            print("[INFO] Chromium download and extraction complete.")
-            return
-
-        print(
-            f"[ERROR] Chromium download failed: "
-            f"{operation_result.code}: {operation_result.detail}"
-        )
-        self._show_operation_error(operation_result)
-
-    def _on_sett_dl_chromium(self):
-        if self._chromium_download_active:
-            return
-
-        target_exe = chromium_mod.get_chromium_path()
-        action = (
-            "Reinstall"
-            if bool(chromium_mod.validate_chromium())
-            else "Download"
-        )
-        print(f"[INFO] {action} requested. Target: {target_exe}")
-
-        self._chromium_download_active = True
-        self._sett_chromium_btn.setEnabled(False)
-        self._sett_chromium_btn.setText("0%")
-        print("[INFO] Starting Chromium download thread...")
-
-        chromium_mod.download_chromium(
-            lambda percent, label: self._bridge.chromium_progress.emit(
-                percent,
-                label,
-            ),
-            lambda result: self._bridge.chromium_done.emit(result),
-        )
 
     def _on_sett_switch_encryption(self):
         method_labels = {"hardware": "Hardware", "password": "Password", "none": "No Encryption"}
@@ -6238,16 +3885,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._ar_workers.clear()
         self._ar_refresh_list()
 
-    def nativeEvent(self, event_type, message):
-        if window_grid_mod.is_hotkey_message(message):
-            result = window_grid_mod.tile_roblox_windows()
-            if not result:
-                print(f"[Window Grid] {result.code}: {result.message}")
-                if result.detail:
-                    print(f"[Window Grid] {result.detail}")
-            return True, 0
-        return super().nativeEvent(event_type, message)
-
     def _setup_system_tray(self) -> None:
         if actions.load_ui_settings().get("hide_to_system_tray", False):
             result = self._enable_system_tray()
@@ -6273,7 +3910,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             return OperationResult.failure(
                 "SYSTEM_TRAY_UNAVAILABLE",
                 "System Tray Unavailable",
-                "Windows did not provide a system tray for Evanovar RAM.",
+                "The system did not provide a system tray for Evanovar RAM.",
                 detail="QSystemTrayIcon.isSystemTrayAvailable() returned false.",
             )
 
@@ -6398,10 +4035,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             pass
 
         try:
-            self._unregister_window_grid_hotkey()
-        except Exception:
-            pass
-        try:
             for worker in list(self._ar_workers.values()):
                 worker.stop(join_timeout=1.0)
         except Exception:
@@ -6436,12 +4069,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 self._drag_filter.cleanup()
         except Exception:
             pass
-        # Restore quarantined installers
-        try:
-            if actions.load_ui_settings().get("roblox_installer_fix", False):
-                RobloxAPI.restore_installers()
-        except Exception as e:
-            print(f"[ERROR] Failed to restore installers: {e}")
         # Unlock the Roblox settings file only when this app owns the lock.
         try:
             profile_result = roblox_settings_mod.load_local_profile()
@@ -6458,10 +4085,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     roblox_settings_mod.save_local_profile(profile)
         except Exception as e:
             print(f"[ERROR] Failed to unlock framerate cap file: {e}")
-        try:
-            self._stop_headless_manager()
-        except Exception as e:
-            print(f"[ERROR] Failed to restore Roblox windows: {e}")
         self._disable_system_tray()
         theme_manager = getattr(self, '_theme_manager', None)
         if theme_manager is not None:
@@ -7750,12 +5373,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         act_join = menu.addAction("Join Place ID")
         act_note = menu.addAction("Edit Note")
         act_check = menu.addAction("Check Cookies" if is_multi else "Check Cookie")
-        auto_targets = multi_sel if is_multi else [username]
-        auto_saved = headless_manager_mod.get_auto_hide(S)
-        auto_on = all(name in auto_saved for name in auto_targets)
-        act_auto_hide = menu.addAction("Auto Hide Window")
-        act_auto_hide.setCheckable(True)
-        act_auto_hide.setChecked(auto_on)
         menu.addSeparator()
 
         # Copy Contents submenu
@@ -7806,8 +5423,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._on_edit_note()
         elif chosen == act_check:
             self._on_check_cookies(multi_sel if is_multi else [username])
-        elif chosen == act_auto_hide:
-            self._set_headless_auto_hide(auto_targets, not auto_on)
         elif chosen == act_remove:
             self._on_remove_account()
         elif chosen in (act_copy_user, act_copy_pass, act_copy_up, act_copy_cookie):
@@ -8946,180 +6561,6 @@ class _EditNoteDialog(QDialog):
         self.accept()
 
 
-class _HeadlessAutoHideAddDialog(QDialog):
-    def __init__(self, manager, auto_hide: set[str], parent=None):
-        super().__init__(parent)
-        self.manager = manager
-        self.selected_accounts: list[str] = []
-        self._auto_hide = {str(n).lower() for n in auto_hide}
-        self._current_group: str | None = None
-
-        self.setWindowTitle("Add Auto Hide Account")
-        self.setMinimumSize(360, 420)
-        self.resize(400, 520)
-        theme_runtime.bind_style(self, theme_styles.DIALOG + f"""
-            QListWidget {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; font-size: 11px; color: {theme_styles.TEXT}; }}
-            QListWidget::item:selected {{ background: {theme_styles.SELECT}; }}
-            QLabel#accountName {{ color: {theme_styles.TEXT}; font-size: 11px; }}
-            QLabel#noteSep {{ color: @RAM_MUTED@; font-size: 11px; }}
-            QLabel#noteText {{ color: {theme_styles.NOTE}; font-size: 11px; font-weight: 600; }}
-            QPushButton#groupTab {{ background: transparent; border: 1px solid {theme_styles.LINE}; color: {theme_styles.MUTED}; font-size: 10px; padding: 2px 8px; min-height: 20px; }}
-            QPushButton#groupTab:checked {{ background: {theme_styles.SELECT}; color: {theme_styles.TEXT}; }}
-            QPushButton#groupTab:hover {{ background: {theme_styles.SELECT}; }}
-            """)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(8)
-
-        title = QLabel("Add Auto Hide Account")
-        theme_runtime.bind_style(title, f'color: {theme_styles.TEXT}; font-size: 13px; font-weight: bold;')
-        root.addWidget(title)
-        hint = QLabel(
-            "These accounts' Roblox windows are hidden every time they open.\n"
-            "Ctrl / Shift to select multiple accounts."
-        )
-        theme_runtime.bind_style(hint, f'color: {theme_styles.MUTED}; font-size: 11px;')
-        root.addWidget(hint)
-
-        self._gscroll = QScrollArea()
-        self._gscroll.setWidgetResizable(True)
-        self._gscroll.setFixedHeight(28)
-        self._gscroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        theme_runtime.bind_style(self._gscroll, 'background: transparent; border: none;')
-        gbar = QWidget()
-        theme_runtime.bind_style(gbar, 'background: transparent;')
-        self._gbar_lay = QHBoxLayout(gbar)
-        self._gbar_lay.setContentsMargins(0, 0, 0, 0)
-        self._gbar_lay.setSpacing(4)
-        self._gscroll.setWidget(gbar)
-        root.addWidget(self._gscroll)
-
-        self._acc_list = QListWidget()
-        self._acc_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
-        self._acc_list.itemSelectionChanged.connect(self._update_add_button)
-        self._acc_list.itemDoubleClicked.connect(lambda _item: self._on_add())
-        root.addWidget(self._acc_list, 1)
-
-        footer = QHBoxLayout()
-        footer.addStretch(1)
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.clicked.connect(self.reject)
-        footer.addWidget(cancel_btn)
-        self._add_btn = QPushButton("Add to Auto Hide")
-        self._add_btn.setDefault(True)
-        theme_runtime.bind_style(self._add_btn, f"""
-            QPushButton {{ background: {theme_styles.SELECT}; border: 1px solid {theme_styles.LINE}; min-height: 30px; font-weight: 700; text-align: center; color: {theme_styles.TEXT}; padding: 0 12px; }}
-            QPushButton:hover {{ background: {theme_styles.HOVER}; }}
-            QPushButton:pressed {{ background: {theme_styles.PRESSED}; }}
-            QPushButton:disabled {{ color: {theme_styles.MUTED}; }}
-            """)
-        self._add_btn.clicked.connect(self._on_add)
-        footer.addWidget(self._add_btn)
-        root.addLayout(footer)
-
-        self._rebuild_group_bar()
-        self._populate_list()
-
-    def _rebuild_group_bar(self) -> None:
-        while self._gbar_lay.count():
-            child = self._gbar_lay.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
-        names = groups.get_group_names()
-        self._gscroll.setVisible(bool(names))
-        for gval, glabel in [(None, "All")] + [(g, g) for g in names]:
-            btn = QPushButton(glabel)
-            btn.setObjectName("groupTab")
-            btn.setCheckable(True)
-            btn.setChecked(self._current_group == gval)
-            btn.clicked.connect(lambda _=False, g=gval: self._set_group(g))
-            self._gbar_lay.addWidget(btn)
-        self._gbar_lay.addStretch(1)
-
-    def _set_group(self, group_name) -> None:
-        self._current_group = group_name
-        self._rebuild_group_bar()
-        self._populate_list()
-
-    def available_accounts(self) -> list[tuple[str, dict]]:
-        # saved accounts not already on the Auto Hide list, in the account list order
-        items = [
-            (name, data) for name, data in list(self.manager.accounts.items())
-            if name.lower() not in self._auto_hide
-        ]
-        if self._current_group is not None:
-            items = [(u, d) for u, d in items if groups.get_account_group(u) == self._current_group]
-        return items
-
-    def _populate_list(self) -> None:
-        self._acc_list.clear()
-        AV = avatars.AVATAR_SIZE
-        ITEM_H = AV + 6
-        items = self.available_accounts()
-        if not items:
-            empty = QListWidgetItem(
-                "Every account here already uses Auto Hide." if self.manager.accounts
-                else "No saved accounts, add one on the Accounts page."
-            )
-            theme_runtime.bind_foreground(empty, 'MUTED')
-            empty.setFlags(empty.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-            self._acc_list.addItem(empty)
-        par = self.parent()
-        for username, data in items:
-            note = data.get("note", "") if isinstance(data, dict) else ""
-            item = QListWidgetItem("")
-            item.setSizeHint(QSize(0, ITEM_H))
-            item.setData(Qt.ItemDataRole.UserRole, username)
-
-            row = QWidget()
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(4, 0, 6, 0)
-            rl.setSpacing(6)
-            av = QLabel()
-            av.setFixedSize(AV, AV)
-            av.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter)
-            src_lbl = getattr(par, "_avatar_labels", {}).get(username) if par is not None else None
-            cached_pix = src_lbl.pixmap() if src_lbl is not None else None
-            if cached_pix is not None and not cached_pix.isNull():
-                av.setPixmap(cached_pix)
-            else:
-                theme_runtime.bind_placeholder(av, AV)
-            rl.addWidget(av)
-
-            name_lbl = QLabel(username)
-            name_lbl.setObjectName("accountName")
-            name_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            rl.addWidget(name_lbl)
-            if note:
-                sep = QLabel("|")
-                sep.setObjectName("noteSep")
-                rl.addWidget(sep)
-                note_lbl = QLabel(note)
-                note_lbl.setObjectName("noteText")
-                rl.addWidget(note_lbl)
-            rl.addStretch(1)
-            row.setFixedHeight(ITEM_H)
-            self._acc_list.addItem(item)
-            self._acc_list.setItemWidget(item, row)
-        self._update_add_button()
-
-    def _selected(self) -> list[str]:
-        return [
-            it.data(Qt.ItemDataRole.UserRole) for it in self._acc_list.selectedItems()
-            if it.data(Qt.ItemDataRole.UserRole)
-        ]
-
-    def _update_add_button(self) -> None:
-        count = len(self._selected())
-        self._add_btn.setEnabled(count > 0)
-        self._add_btn.setText(f"Add {count} to Auto Hide" if count > 1 else "Add to Auto Hide")
-
-    def _on_add(self) -> None:
-        self.selected_accounts = self._selected()
-        if self.selected_accounts:
-            self.accept()
-
 
 class _AutoRejoinAddWindow(QDialog):
     # Panel for adding accounts to auto rejoin and edit accounts
@@ -9762,13 +7203,13 @@ def _wipe_password_profile(folder: Path) -> None:
     for name in (
         "saved_accounts.json", "saved_accounts.json.bak", "ui_settings.json",
         "groups.json", "favorites.json", "recent_games.json", "auto_rejoin.json",
-        "RobloxSettings.json", "handle64.exe",
+        "RobloxSettings.json",
     ):
         path = folder / name
         path.unlink(missing_ok=True)
         path.with_name(name + ".corrupt").unlink(missing_ok=True)
 
-    for name in ("themes", "avatar_cache", "Chromium", "crash_logs"):
+    for name in ("themes", "avatar_cache", "crash_logs"):
         path = folder / name
         if path.is_symlink():
             path.unlink()
@@ -9942,9 +7383,9 @@ def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
     _show_account_recovery_warning(manager)
 
     if not icon_path or not os.path.exists(icon_path):
-        icon_path = os.path.join(get_data_dir(), "icon.ico")
+        icon_path = os.path.join(get_data_dir(), "icon.png")
         if not os.path.exists(icon_path):
-            _alt = get_resource_path("assets", "icon.ico")
+            _alt = get_resource_path("assets", "icon.png")
             icon_path = _alt if os.path.exists(_alt) else None
 
     if icon_path and os.path.exists(icon_path):

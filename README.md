@@ -28,13 +28,23 @@ This port is a work in progress. Windows support is dropped in this fork and the
 
 | Area | macOS (arm64) | Ubuntu |
 | --- | --- | --- |
-| Launching the app and UI | Not yet tested on a real Mac | Not yet tested |
+| Launching the app and UI | Builds in CI; not yet run on a real Mac | Builds and starts in CI; not yet run on a real desktop |
+| Packaging | `.app` built in CI, not yet run | `.deb` built and started here (amd64) |
 | Encrypted account storage | Still uses the host and user key on this branch; the hardware-tied key is in the next PR | Same as macOS |
 | Native data folder | Implemented: `~/Library/Application Support/Evanovar/RobloxAccountManager/AccountManagerData` | Implemented: `$XDG_DATA_HOME/Evanovar/RobloxAccountManager/AccountManagerData` (default `~/.local/share/...`) |
-| Launching Roblox games | Not yet implemented | Not yet implemented |
-| Multi-instance (cloned clients) | Not yet implemented | Not yet implemented |
+| Launching Roblox games | Via `open` on the `roblox-player:` link (unverified on a real Mac) | Via `xdg-open` and Sober (unverified) |
+| Multi-instance, anti-AFK, window tools | Removed; not reimplemented | Removed; not reimplemented |
 
 Treat "Implemented" as code that exists but has not been checked on that platform. Nothing has been run on macOS yet.
+
+## Packages
+
+Prebuilt packages are attached to each `v*` tag in the release workflow:
+
+- **macOS (Apple Silicon):** `Evanovar-RAM-<version>-macos-arm64.zip` with `Evanovar RAM.app`. The app is ad-hoc signed and not notarised, so the first launch needs right-click → Open.
+- **Ubuntu 24.04 (amd64):** `evanovar-ram_<version>_amd64.deb`. Install with `sudo apt install ./evanovar-ram_*.deb`. For the Roblox launch step, install Sober (Flatpak `org.vinegarhq.Sober`).
+
+To build them yourself: `bash packaging/build-macos-app.sh` on an Apple Silicon Mac, or `bash packaging/build-linux-deb.sh` on Ubuntu amd64.
 
 ## Run from source
 

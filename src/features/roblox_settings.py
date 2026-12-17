@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 
 from classes.operation_result import OperationResult, unexpected_result
 import features.settings_store as settings_store_mod
+from utils import roblox_env
 from utils.app_paths import get_data_dir
 
 
@@ -76,10 +77,8 @@ class RobloxSetting:
 
 
 def get_default_settings_path() -> Path | None:
-    local_appdata = os.getenv("LOCALAPPDATA")
-    if not local_appdata:
-        return None
-    return Path(local_appdata) / "Roblox" / _SETTINGS_FILENAME
+    default_path = roblox_env.default_roblox_settings_path()
+    return Path(default_path) if default_path else None
 
 
 def get_settings_path() -> Path | None:
@@ -718,7 +717,7 @@ def load_settings(path: Path | None = None) -> OperationResult:
         return OperationResult.failure(
             "ROBLOX_SETTINGS_PATH_UNAVAILABLE",
             "Roblox Settings Path Unavailable",
-            "The Windows Local AppData folder could not be found.",
+            "Roblox settings are only supported on macOS and Linux. Choose a settings file path manually.",
         )
     if not path.is_file():
         return OperationResult.failure(
@@ -847,7 +846,7 @@ def _apply_settings(
         return OperationResult.failure(
             "ROBLOX_SETTINGS_PATH_UNAVAILABLE",
             "Roblox Settings Path Unavailable",
-            "The Windows Local AppData folder could not be found.",
+            "Roblox settings are only supported on macOS and Linux. Choose a settings file path manually.",
         )
     if not path.is_file():
         return OperationResult.failure(
@@ -971,7 +970,7 @@ def _apply_settings(
             return OperationResult.failure(
                 "ROBLOX_SETTINGS_ATTRIBUTE_FAILED",
                 "Roblox Settings File Is Locked",
-                "Windows did not allow the Roblox settings file to be changed.",
+                "The system did not allow the Roblox settings file to be changed.",
                 detail=f"Path: {path}\n{exc}",
             )
         except OSError as exc:
@@ -1240,7 +1239,7 @@ def unlock_framerate_cap() -> OperationResult:
         return OperationResult.failure(
             "ROBLOX_SETTINGS_PATH_UNAVAILABLE",
             "Roblox Settings Path Unavailable",
-            "The Windows Local AppData folder could not be found.",
+            "Roblox settings are only supported on macOS and Linux. Choose a settings file path manually.",
         )
     if not path.is_file():
         return OperationResult.success()
@@ -1251,6 +1250,6 @@ def unlock_framerate_cap() -> OperationResult:
         return OperationResult.failure(
             "ROBLOX_SETTINGS_ATTRIBUTE_FAILED",
             "Roblox Settings File Could Not Be Unlocked",
-            "Windows did not allow the Roblox settings file to be made writable.",
+            "The system did not allow the Roblox settings file to be made writable.",
             detail=f"Path: {path}\n{type(exc).__name__}: {exc}",
         )

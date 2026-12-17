@@ -42,19 +42,6 @@ class NumberFieldTests(unittest.TestCase):
                 # a local stylesheet with border and padding used to squash this to 1px
                 self.assertGreaterEqual(editor.width(), editor.fontMetrics().horizontalAdvance(field.text()) + 4)
 
-    def test_anti_afk_numbers_are_visible(self):
-        window = self.main_window()
-        window.show()
-        fields = [window._afk_press_spin, window._afk_interval_spin, window._afk_tooltip_size_spin]
-        # open the page that holds the anti-afk panel
-        page = fields[0]
-        while page.parentWidget() is not None and page.parentWidget() is not window._page_stack:
-            page = page.parentWidget()
-        window._page_stack.setCurrentWidget(page)
-        self.app.processEvents()
-        self.assertTrue(all(field.isVisible() for field in fields))
-        self.assert_numbers_fit(fields)
-
     def test_account_creator_amount_is_visible(self):
         window = self.main_window()
         window.show()
