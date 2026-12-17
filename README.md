@@ -29,8 +29,8 @@ This port is a work in progress. Windows support is dropped in this fork and the
 | Area | macOS (arm64) | Ubuntu |
 | --- | --- | --- |
 | Launching the app and UI | Not yet tested on a real Mac | Not yet tested |
-| Encrypted account storage (hardware-tied key) | Implemented (`IOPlatformUUID`), unit-tested on Linux only | Implemented (`/etc/machine-id`), unit-tested |
-| Native data folder | Implemented: `~/Library/Application Support/Evanovar/RobloxAccountManager` | Implemented: `$XDG_DATA_HOME/Evanovar/RobloxAccountManager` (default `~/.local/share/...`) |
+| Encrypted account storage | Still uses the host and user key on this branch; the hardware-tied key is in the next PR | Same as macOS |
+| Native data folder | Implemented: `~/Library/Application Support/Evanovar/RobloxAccountManager/AccountManagerData` | Implemented: `$XDG_DATA_HOME/Evanovar/RobloxAccountManager/AccountManagerData` (default `~/.local/share/...`) |
 | Launching Roblox games | Not yet implemented | Not yet implemented |
 | Multi-instance (cloned clients) | Not yet implemented | Not yet implemented |
 
@@ -39,11 +39,12 @@ Treat "Implemented" as code that exists but has not been checked on that platfor
 ## Run from source
 
 Requirements:
+- macOS 14 (Sonoma) or newer, or Ubuntu 24.04 or newer (the locked PySide6 Linux wheels need glibc 2.39)
 - Python 3.15 (uv installs it automatically)
 - [uv](https://docs.astral.sh/uv/) 0.13.0 or newer
 - Git
 
-macOS or Ubuntu:
+Then:
 
 ```bash
 git clone https://github.com/Belugafan7516/RobloxAccountManager-port.git
@@ -52,17 +53,17 @@ uv sync --locked
 uv run python src/main.py
 ```
 
-Use a dedicated profile folder with `--data-dir /path/to/folder` or the `RAM_DATA_DIR` environment variable. Otherwise the native data folder above is used.
+Use a dedicated profile folder with `--data-dir /path/to/folder` or the `RAM_DATA_DIR` environment variable. Otherwise the native data folder above is used. The `--data-dir` argument wins over `RAM_DATA_DIR`, which wins over the native default.
 
 ## Development
 
 Run the test suite with:
 
 ```bash
-PYTHONPATH=src:. uv run python -m unittest discover -s tests/unit
+QT_QPA_PLATFORM=offscreen uv run --python 3.15 python scripts/run_tests.py --all
 ```
 
-The full suite is not green on macOS or Ubuntu yet: it currently reports about 38 failures and 24 errors, many from tests that import pywin32 or read Windows paths. Those tests still need to be sorted into Windows-only and portable. Run the tests on a headless machine with `QT_QPA_PLATFORM=offscreen`.
+On this branch the suite still contains Windows-only tests (pywin32 imports and Windows paths). The Windows removal in the next PR deletes them. Use `--suite unit`, `--suite ui`, or `--suite integration` to run one group. Use `QT_QPA_PLATFORM=offscreen` on headless machines.
 
 [Report a bug](https://github.com/Belugafan7516/RobloxAccountManager-port/issues) · [Report a security issue privately](SECURITY.md)
 

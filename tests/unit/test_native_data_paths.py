@@ -11,7 +11,9 @@ from utils import app_paths
 class NativeDataPathsTests(unittest.TestCase):
     def setUp(self):
         self.home = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, {"HOME": self.home}, clear=True))
+        self.enterContext(
+            patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home}, clear=True)
+        )
         self.enterContext(patch.object(app_paths, "_active_data_dir", None))
 
     def expected_default(self, root):
@@ -26,9 +28,10 @@ class NativeDataPathsTests(unittest.TestCase):
             )
 
     def test_linux_uses_absolute_xdg_path_and_trims_whitespace(self):
-        os.environ["XDG_DATA_HOME"] = "  /custom/data  "
+        custom = os.path.join(self.home, "custom", "data")
+        os.environ["XDG_DATA_HOME"] = f"  {custom}  "
         with patch.object(app_paths.sys, "platform", "linux2"):
-            self.assertEqual(app_paths.get_default_data_dir(), self.expected_default("/custom/data"))
+            self.assertEqual(app_paths.get_default_data_dir(), self.expected_default(custom))
 
     def test_linux_ignores_missing_blank_and_relative_xdg_paths(self):
         for value in (None, "", " \t", "relative/data", "~/data"):
